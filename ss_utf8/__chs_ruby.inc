@@ -98,3 +98,5 @@
 #define @Carnival 61
 #define @吃面不加蒜 62
 #define @COWCOW 63
+#define @那首 64
+#define @TRUTH 65
