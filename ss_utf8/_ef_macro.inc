@@ -1008,6 +1008,7 @@
 #command $$ef_otonashi_title_bg
 
 #command $$play_movie(str, int) : int					// ムービー再生
+#command $$play_movie_as_omv(str, str, int)				// 汉化版添加：以常规格式代替omv
 #command $$trial_end									// 体験版告知
 
 #command $$evcm41_disp(int, int)						// evcm41

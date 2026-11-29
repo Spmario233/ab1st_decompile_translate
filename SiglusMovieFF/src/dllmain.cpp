@@ -236,6 +236,51 @@ bool patchIatSlot(HMODULE target, const char* moduleName, const char* name, void
     return patched;
 }
 
+// Force full-screen movie playback onto the MCI path (which we intercept) even
+// when savedata/system.ini sets #MOVIE_TYPE = 1 (Windows Media Player).
+//
+// In C_mov::open (RVA 0x1DA095), the engine copies #MOVIE_TYPE from the global
+// system-config struct into C_mov::movie_type ([edi+0xA0]):
+//   8B 40 10           mov eax, dword ptr [eax + 0x10]
+//   89 87 A0 00 00 00  mov dword ptr [edi + 0xA0], eax
+// Replacing the load with "31 C0 90" (xor eax, eax; nop) keeps C_mov::movie_type
+// consistently 0 (MCI) across open, resize, status, volume, pause and close.
+void patchForceMciMode(HMODULE target) {
+    if (!target) return;
+    BYTE* base = (BYTE*)target;
+    IMAGE_DOS_HEADER* dos = (IMAGE_DOS_HEADER*)base;
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE) return;
+    IMAGE_NT_HEADERS* nt = (IMAGE_NT_HEADERS*)(base + dos->e_lfanew);
+    if (nt->Signature != IMAGE_NT_SIGNATURE) return;
+
+    const uintptr_t kRvaMovieTypeLoad = 0x1da095;
+    static const BYTE kExpect[9]  = { 0x8B, 0x40, 0x10, 0x89, 0x87, 0xA0, 0x00, 0x00, 0x00 };
+    static const BYTE kPatched[9] = { 0x31, 0xC0, 0x90, 0x89, 0x87, 0xA0, 0x00, 0x00, 0x00 };
+
+    if (nt->OptionalHeader.SizeOfImage <= kRvaMovieTypeLoad + sizeof(kExpect)) return;
+    BYTE* site = base + kRvaMovieTypeLoad;
+
+    if (memcmp(site, kPatched, sizeof(kPatched)) == 0) {
+        SMF_INFO("force-mci: already patched at %p (rva=0x%lX)", site, (unsigned long)kRvaMovieTypeLoad);
+        return;
+    }
+    if (memcmp(site, kExpect, sizeof(kExpect)) != 0) {
+        SMF_WARN("force-mci: signature mismatch at %p (rva=0x%lX), skipped", site, (unsigned long)kRvaMovieTypeLoad);
+        return;
+    }
+
+    DWORD old = 0;
+    if (!VirtualProtect(site, 3, PAGE_EXECUTE_READWRITE, &old)) {
+        SMF_WARN("force-mci: VirtualProtect failed (%lu)", GetLastError());
+        return;
+    }
+    memcpy(site, kPatched, 3);
+    DWORD ignored = 0;
+    VirtualProtect(site, 3, old, &ignored);
+    FlushInstructionCache(GetCurrentProcess(), site, 3);
+    SMF_INFO("force-mci: patched C_mov #MOVIE_TYPE load at %p (rva=0x%lX)", site, (unsigned long)kRvaMovieTypeLoad);
+}
+
 void installHooks() {
     HMODULE winmm = GetModuleHandleW(L"winmm.dll");
     if (!winmm) winmm = LoadLibraryW(L"winmm.dll");
@@ -254,6 +299,10 @@ void installHooks() {
     for (const HookEntry& h : kHooks) {
         patchExport(winmm, h.name, h.replacement);
     }
+
+    // Ensure full-screen movies always enter the hooked MCI path regardless of
+    // system.ini's #MOVIE_TYPE setting (0=MCI, 1=WMP).
+    patchForceMciMode(target);
 
     // Editbox font: the engine imports GDI32!CreateFontW directly.  Resolve the
     // real function first, then redirect the host IAT slot to our wrapper.
@@ -549,7 +598,9 @@ BOOL APIENTRY DllMain(HMODULE self, DWORD reason, LPVOID) {
         }
         // Text layout patches must be in place before the host renders its
         // first frame, so they run here rather than on the worker thread.
-        SmfTextFixPatch();
+        if (IsSiglusHost()) {
+            SmfTextFixPatch();
+        }
         // Do the heavy lifting on our own thread: loader lock safety.
         HANDLE h = CreateThread(nullptr, 0, initThread, nullptr, 0, nullptr);
         if (h) CloseHandle(h);

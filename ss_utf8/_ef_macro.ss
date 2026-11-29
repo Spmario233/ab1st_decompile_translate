@@ -1344,6 +1344,31 @@ command $$play_movie(property $filename : str, property $flag) : int
 	return (1)
 }
 
+//---------------------------------------------------------------------------
+//	ムービー再生
+//---------------------------------------------------------------------------
+command $$play_movie_as_omv(property $filename : str, property $musicname : str , property $flag){
+	
+	@bgm_stop
+	@pcm_stop
+	@pcmch_stop_all
+
+	$$user_control_disabled
+
+	if( $flag )
+	{
+		mov.play_wait_key($filename)
+	}
+	else
+	{
+		mov.play_wait($filename)
+	}
+
+	bgmtable.set_listen_by_name($musicname, 1)
+	
+	$$user_control_enabled
+}
+
 command $$user_control_enabled
 {
 	syscom.set_syscom_menu_enable			// システムコマンドを許可する

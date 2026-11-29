@@ -89,6 +89,7 @@ private:
     void flushQueues();
 
     int64_t masterClockMs() const;
+    void    applySwsColorspace(AVColorSpace cs, AVColorRange range, AVPixelFormat fmt);
     bool    decodeVideo(AVFrame* f, int serial, std::vector<uint8_t>& out, int64_t* ptsMs);
 
     // ---- containers / codecs ----
@@ -98,6 +99,8 @@ private:
     int              m_vstream = -1;
     int              m_astream = -1;
     SwsContext*      m_sws = nullptr;
+    int              m_swsColorspace = -1;
+    int              m_swsColorRange = -1;
     SwrContext*      m_swr = nullptr;
     AVFrame*         m_vframe = nullptr;
     AVFrame*         m_aframe = nullptr;
@@ -121,8 +124,12 @@ private:
     std::condition_variable m_readyCv;    // signalled when the open attempt ends
     std::deque<VFrame>      m_vq;
     std::deque<APacket>     m_aq;
-    static const size_t kMaxVideoQueue = 24;
-    static const size_t kMaxAudioQueue = 24;
+    std::vector<std::vector<uint8_t>> m_vpool;  // recycled BGRA frame buffers
+    static const size_t kMaxVideoQueue = 16;
+    static const size_t kMaxAudioQueue = 128;
+
+    std::vector<uint8_t>    acquireVideoBuffer();
+    void                    releaseVideoBuffer(std::vector<uint8_t>&& buf);
 
     std::vector<uint8_t>    m_convBuf;
     int                     m_ptsSerial = -1;   // for synthesised PTS

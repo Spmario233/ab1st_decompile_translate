@@ -18,9 +18,8 @@
 
 namespace {
 
-const DWORD kRingBytes  = 48000 * 4 / 2;   // 0.5 s of 48 kHz stereo PCM16
+const DWORD kRingBytes  = 48000 * 4;       // 1.0 s of 48 kHz stereo PCM16
 const DWORD kChunkBytes = 4800 * 4;        // 100 ms per refill
-const DWORD kLowWater   = 4800 * 4;        // refill when under 100 ms remain
 
 int64_t bytesToFrames(int64_t bytes, int blockAlign) {
     return blockAlign ? bytes / blockAlign : 0;
@@ -73,15 +72,19 @@ bool SmfAudioOut::open(int sampleRate, int channels, int bytesPerSample) {
         return false;
     }
 
-    // The cooperative level needs a real top-level window.  DSSCL_PRIORITY is
-    // only needed for the primary buffer, which we don't use, so failing here is
-    // harmless and we simply continue at normal priority.
+    // DirectSound requires SetCooperativeLevel() to succeed before Play() will
+    // work; otherwise Play() fails with DSERR_PRIOLEVELNEEDED.  Try the
+    // foreground window first, then fall back to GetDesktopWindow()+DSSCL_NORMAL
+    // (which always succeeds, even when backgrounded or under a test harness).
     HWND coop = GetForegroundWindow();
+    HRESULT hrCoop = E_FAIL;
     if (coop) {
-        hr = m_ds->SetCooperativeLevel(coop, DSSCL_PRIORITY);
-        if (FAILED(hr))
-            SMF_WARN("audio: SetCooperativeLevel(DSSCL_PRIORITY) hr=0x%08lX (continuing)",
-                     (unsigned long)hr);
+        hrCoop = m_ds->SetCooperativeLevel(coop, DSSCL_PRIORITY);
+    }
+    if (FAILED(hrCoop)) {
+        hrCoop = m_ds->SetCooperativeLevel(GetDesktopWindow(), DSSCL_NORMAL);
+        if (FAILED(hrCoop))
+            SMF_WARN("audio: SetCooperativeLevel failed hr=0x%08lX", (unsigned long)hrCoop);
     }
 
     WAVEFORMATEX wf = { 0 };
@@ -117,12 +120,12 @@ bool SmfAudioOut::open(int sampleRate, int channels, int bytesPerSample) {
     }
 
     m_writePos = 0;
-    m_primed = 0;
+    m_lastPlayPos = 0;
+    m_playing = false;
     m_writtenBytes = 0;
-    m_cursorBaseBytes = 0;
+    m_playedBytes = 0;
     m_playedFrames = 0;
-    m_paused = false;
-    m_restartReq = 0;
+    m_paused = true;     // wait until SmfPlayer::play() unpauses and audio is primed
     m_clearReq = 0;
 
     // The secondary buffer is started from the feeder thread (below), which is
@@ -175,16 +178,18 @@ bool SmfAudioOut::push(const void* data, size_t bytes) {
     } else if (vol <= 0.001f) {
         m_queue.resize(m_queue.size() + bytes, 0);
     } else {
+        // m_queue is a std::deque (non-contiguous chunks); scale into a
+        // contiguous scratch buffer first instead of indexing &m_queue[base].
         const int16_t* p = (const int16_t*)data;
         size_t n = bytes / sizeof(int16_t);
-        size_t base = m_queue.size();
-        m_queue.resize(base + bytes);
-        int16_t* out = (int16_t*)(&m_queue[base]);
+        std::vector<int16_t> scaled(n);
         for (size_t i = 0; i < n; ++i) {
             int v = (int)(p[i] * vol);
             if (v > 32767) v = 32767; else if (v < -32768) v = -32768;
-            out[i] = (int16_t)v;
+            scaled[i] = (int16_t)v;
         }
+        const char* sp = (const char*)scaled.data();
+        m_queue.insert(m_queue.end(), sp, sp + n * sizeof(int16_t));
     }
     m_cv.notify_all();
     return true;
@@ -195,75 +200,129 @@ size_t SmfAudioOut::bufferedBytes() const {
     return m_queue.size();
 }
 
+bool SmfAudioOut::isDrained() const {
+    if (!m_buf) return true;
+    std::lock_guard<std::mutex> lk(m_mtx);
+    if (!m_queue.empty()) return false;
+    return m_playedBytes.load() >= m_writtenBytes.load();
+}
+
 bool SmfAudioOut::pump() {
     if (!m_buf) return false;
 
-    DWORD play = 0, write = 0;
-    if (FAILED(m_buf->GetCurrentPosition(&play, &write))) return false;
-
-    DWORD delta = (play - (DWORD)m_cursorBaseBytes.load() + m_bufBytes) % m_bufBytes;
-    DWORD freeBytes = m_bufBytes - delta;
-    if (freeBytes < kLowWater) return true;            // enough buffered already
-
-    DWORD want = freeBytes;
-    if (want > kChunkBytes) want = kChunkBytes;
-    want -= want % (DWORD)m_blockAlign;
-    if (want == 0) return true;
-
-    std::vector<char> chunk;
-    {
-        std::lock_guard<std::mutex> lk(m_mtx);
-        if (m_queue.empty()) return true;
-        size_t take = (want < m_queue.size()) ? want : m_queue.size();
-        take -= take % (size_t)m_blockAlign;
-        if (take == 0) return true;
-        chunk.assign(m_queue.begin(), m_queue.begin() + take);
-        m_queue.erase(m_queue.begin(), m_queue.begin() + take);
-    }
-
-    DWORD pos = m_writePos;
-    size_t remaining = chunk.size();
-    size_t offset = 0;
-    while (remaining) {
-        DWORD part = (DWORD)remaining;
-        if (pos + part > m_bufBytes) part = m_bufBytes - pos;
-
-        void* p1 = nullptr; void* p2 = nullptr;
-        DWORD n1 = 0, n2 = 0;
-        if (FAILED(m_buf->Lock(pos, part, &p1, &n1, &p2, &n2, 0))) {
-            SMF_WARN("audio: buffer lock failed at %lu+%lu",
-                     (unsigned long)pos, (unsigned long)part);
-            break;
+    const bool paused = m_paused.load();
+    if (paused) {
+        if (m_playing) {
+            m_buf->Stop();
+            m_playing = false;
         }
-        if (p1 && n1) SMF_MEMCPY(p1, chunk.data() + offset, n1, SMF_CPY_AUDIO_FEEDER);
-        if (p2 && n2) SMF_MEMCPY(p2, chunk.data() + offset + n1, n2, SMF_CPY_AUDIO_FEEDER);
-        m_buf->Unlock(p1, n1, p2, n2);
-
-        offset += part;
-        remaining -= part;
-        pos = (pos + part) % m_bufBytes;
+        return true;
     }
 
-    m_writePos = pos;
-    m_primed += (DWORD)chunk.size();
-    m_writtenBytes.fetch_add((int64_t)chunk.size());
+    // 1. Advance the monotonic audio play clock by observing DirectSound's play
+    //    cursor delta since the previous tick.  Because feederLoop() runs every
+    //    ~5 ms while the ring is 1000 ms long, a single wrap-around is exact.
+    if (m_playing) {
+        DWORD play = 0, write = 0;
+        if (SUCCEEDED(m_buf->GetCurrentPosition(&play, &write))) {
+            DWORD adv = (play + m_bufBytes - m_lastPlayPos) % m_bufBytes;
+            m_lastPlayPos = play;
+            int64_t played = m_playedBytes.load() + (int64_t)adv;
+            int64_t written = m_writtenBytes.load();
+            if (played > written) {
+                // Underrun: play cursor caught up to writePos; snap writePos
+                // ahead of the safe write cursor and avoid repeating stale PCM.
+                played = written;
+                m_writePos = write - (write % (DWORD)m_blockAlign);
+            }
+            m_playedBytes.store(played);
+            m_playedFrames.store(bytesToFrames(played, m_blockAlign));
+        }
+    }
+
+    // 2. Compute actual free space in the ring from (written - played).
+    int64_t inRing = m_writtenBytes.load() - m_playedBytes.load();
+    if (inRing < 0) inRing = 0;
+
+    // Keep a small safety guard so m_writePos never overtakes the play cursor.
+    const DWORD guard = (DWORD)m_blockAlign * 128;
+    DWORD freeBytes = 0;
+    if ((int64_t)m_bufBytes > inRing + (int64_t)guard) {
+        freeBytes = (DWORD)((int64_t)m_bufBytes - inRing - (int64_t)guard);
+    }
+
+    // 3. Pull queued PCM and write it at m_writePos.
+    if (freeBytes >= (DWORD)m_blockAlign) {
+        DWORD want = freeBytes;
+        if (want > kChunkBytes * 2) want = kChunkBytes * 2;
+        want -= want % (DWORD)m_blockAlign;
+
+        std::vector<char> chunk;
+        {
+            std::lock_guard<std::mutex> lk(m_mtx);
+            if (!m_queue.empty()) {
+                size_t take = (want < m_queue.size()) ? want : m_queue.size();
+                take -= take % (size_t)m_blockAlign;
+                if (take > 0) {
+                    chunk.assign(m_queue.begin(), m_queue.begin() + take);
+                    m_queue.erase(m_queue.begin(), m_queue.begin() + take);
+                }
+            }
+        }
+
+        if (!chunk.empty()) {
+            DWORD pos = m_writePos;
+            size_t remaining = chunk.size();
+            size_t offset = 0;
+            while (remaining) {
+                DWORD part = (DWORD)remaining;
+                if (pos + part > m_bufBytes) part = m_bufBytes - pos;
+
+                void* p1 = nullptr; void* p2 = nullptr;
+                DWORD n1 = 0, n2 = 0;
+                if (FAILED(m_buf->Lock(pos, part, &p1, &n1, &p2, &n2, 0))) {
+                    SMF_WARN("audio: buffer lock failed at %lu+%lu",
+                             (unsigned long)pos, (unsigned long)part);
+                    break;
+                }
+                if (p1 && n1) SMF_MEMCPY(p1, chunk.data() + offset, n1, SMF_CPY_AUDIO_FEEDER);
+                if (p2 && n2) SMF_MEMCPY(p2, chunk.data() + offset + n1, n2, SMF_CPY_AUDIO_FEEDER);
+                m_buf->Unlock(p1, n1, p2, n2);
+
+                offset += part;
+                remaining -= part;
+                pos = (pos + part) % m_bufBytes;
+            }
+
+            m_writePos = pos;
+            m_writtenBytes.fetch_add((int64_t)chunk.size());
+            inRing += (int64_t)chunk.size();
+        }
+    }
+
+    // 4. Start playback once audio is primed, or stop on complete drain so
+    //    DirectSound never loops stale samples from the ring buffer.
+    if (!m_playing && inRing > 0) {
+        if (SUCCEEDED(m_buf->Play(0, 0, DSBPLAY_LOOPING))) {
+            m_playing = true;
+        } else {
+            SMF_WARN("audio: Play failed");
+        }
+    } else if (m_playing && inRing == 0) {
+        m_buf->Stop();
+        m_playing = false;
+    }
     return true;
 }
 
 void SmfAudioOut::feederLoop() {
     SetThreadDescription(GetCurrentThread(), L"SmfAudioFeeder");
 
-    // Bring the device up: this thread owns every DirectSound call from here on.
-    if (m_buf) {
-        m_buf->SetCurrentPosition(0);
-        if (FAILED(m_buf->Play(0, 0, DSBPLAY_LOOPING)))
-            SMF_WARN("audio: initial Play failed");
-    }
-
     while (m_run) {
         if (m_clearReq.exchange(0)) {
             if (m_buf) {
                 m_buf->Stop();
+                m_playing = false;
                 m_buf->SetCurrentPosition(0);
                 void* p1 = nullptr; void* p2 = nullptr;
                 DWORD n1 = 0, n2 = 0;
@@ -274,28 +333,25 @@ void SmfAudioOut::feederLoop() {
                     m_buf->Unlock(p1, n1, p2, n2);
                 }
                 m_writePos = 0;
-                m_cursorBaseBytes = 0;
+                m_lastPlayPos = 0;
                 m_writtenBytes = 0;
+                m_playedBytes = 0;
                 m_playedFrames = 0;
-                if (!m_paused.load()) m_buf->Play(0, 0, DSBPLAY_LOOPING);
             }
         }
         pump();
         std::unique_lock<std::mutex> lk(m_mtx);
-        m_cv.wait_for(lk, std::chrono::milliseconds(15));
+        m_cv.wait_for(lk, std::chrono::milliseconds(5));
     }
 
-    if (m_buf) m_buf->Stop();
+    if (m_buf && m_playing) {
+        m_buf->Stop();
+        m_playing = false;
+    }
 }
 
 int64_t SmfAudioOut::playedFrames() const {
-    if (!m_buf) return 0;
-    DWORD play = 0, write = 0;
-    if (FAILED(m_buf->GetCurrentPosition(&play, &write))) return m_playedFrames.load();
-    DWORD delta = (play - (DWORD)m_cursorBaseBytes.load() + m_bufBytes) % m_bufBytes;
-    int64_t frames = bytesToFrames((int64_t)delta, m_blockAlign);
-    const_cast<SmfAudioOut*>(this)->m_playedFrames.store(frames);
-    return frames;
+    return m_playedFrames.load();
 }
 
 void SmfAudioOut::setVolume(float v) {
@@ -308,7 +364,5 @@ void SmfAudioOut::setVolume(float v) {
 
 void SmfAudioOut::setPaused(bool paused) {
     m_paused = paused;
-    // DirectSound is only touched by the feeder thread; it observes m_paused.
-    if (!m_buf) return;
-    if (!paused) m_cv.notify_all();
+    m_cv.notify_all();
 }

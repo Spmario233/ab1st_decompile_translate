@@ -33,6 +33,7 @@ public:
     // Frames (per-channel samples) the device has played since the last clear.
     int64_t playedFrames() const;
     size_t  bufferedBytes() const;
+    bool    isDrained() const;
 
     void setVolume(float v);          // 0.0 .. 1.0
     float volume() const { return m_volume; }
@@ -55,9 +56,11 @@ private:
     // Ring geometry, all in bytes.
     DWORD    m_bufBytes = 0;          // hardware buffer size (multiple of 4)
     DWORD    m_writePos = 0;          // where we will write next
-    DWORD    m_primed = 0;            // bytes written since the last rewind
-    std::atomic<int64_t> m_writtenBytes{ 0 };   // total bytes pushed since clear
-    std::atomic<int64_t> m_cursorBaseBytes{ 0 };// device position at last rewind
+    DWORD    m_lastPlayPos = 0;       // play cursor observed on previous tick
+    bool     m_playing = false;       // feeder-thread-only: IDirectSoundBuffer playing state
+    std::atomic<int64_t> m_writtenBytes{ 0 };   // total bytes written into DS ring since clear
+    std::atomic<int64_t> m_playedBytes{ 0 };    // monotonic bytes consumed by DS since clear
+    std::atomic<int64_t> m_playedFrames{ 0 };   // monotonic frames consumed since clear
 
     mutable std::mutex      m_mtx;
     std::condition_variable m_cv;
@@ -66,7 +69,5 @@ private:
     std::atomic<bool>       m_run{ false };
     std::atomic<bool>       m_paused{ false };
     std::atomic<int>        m_clearReq{ 0 };
-    std::atomic<int>        m_restartReq{ 0 };
     std::atomic<float>      m_volume{ 1.0f };
-    std::atomic<int64_t>    m_playedFrames{ 0 };
 };

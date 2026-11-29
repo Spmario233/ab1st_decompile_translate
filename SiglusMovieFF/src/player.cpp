@@ -176,11 +176,12 @@ bool SmfPlayer::openCodecs(std::string* error) {
         }
         m_vdec = avcodec_alloc_context3(dec);
         avcodec_parameters_to_context(m_vdec, st->codecpar);
-        // Let FFmpeg keep its default thread_type (slice+frame) and decide which
-        // one this decoder actually implements.  Forcing frame threading on a
-        // decoder that only supports slice threading (wmv3 among them) corrupts
-        // decoder state and crashes inside avcodec.
-        m_vdec->thread_count = 0;                 // auto
+        // Cap worker threads at 4: in a 32-bit process, letting H.264 spawn 16+
+        // frame-threading workers wastes address space and reference buffers
+        // without helping 720p/1080p decode speed.
+        unsigned hw = std::thread::hardware_concurrency();
+        if (hw == 0) hw = 2;
+        m_vdec->thread_count = (hw > 4) ? 4 : (int)hw;
         ret = avcodec_open2(m_vdec, dec, nullptr);
         if (ret < 0) {
             setError(error, "avcodec_open2(video) failed (%d)", ret);
@@ -228,14 +229,18 @@ bool SmfPlayer::openCodecs(std::string* error) {
 
     // ---- scaler for BGRA output ----
     if (m_vstream >= 0) {
+        m_swsColorspace = -1;
+        m_swsColorRange = -1;
         m_sws = sws_getContext(m_width, m_height, m_vdec->pix_fmt,
                                m_width, m_height, AV_PIX_FMT_BGRA,
-                               SWS_BILINEAR, nullptr, nullptr, nullptr);
+                               SWS_BILINEAR | SWS_ACCURATE_RND,
+                               nullptr, nullptr, nullptr);
         if (!m_sws) {
             setError(error, "sws_getContext failed");
             m_state = SmfState::Error;
             return false;
         }
+        applySwsColorspace(m_vdec->colorspace, m_vdec->color_range, m_vdec->pix_fmt);
         m_convBuf.resize((size_t)m_width * m_height * 4 + 64);
     }
 
@@ -297,8 +302,14 @@ void SmfPlayer::close() {
     m_audio.close();
 
     flushQueues();
+    {
+        std::lock_guard<std::mutex> lk(m_qmtx);
+        m_vpool.clear();
+    }
 
     if (m_sws) { sws_freeContext(m_sws); m_sws = nullptr; }
+    m_swsColorspace = -1;
+    m_swsColorRange = -1;
     if (m_swr) { swr_free(&m_swr); m_swr = nullptr; }
     if (m_vdec) avcodec_free_context(&m_vdec);
     if (m_adec) avcodec_free_context(&m_adec);
@@ -327,9 +338,34 @@ void SmfPlayer::close() {
 
 void SmfPlayer::flushQueues() {
     std::lock_guard<std::mutex> lk(m_qmtx);
+    for (auto& vf : m_vq) {
+        if (m_vpool.size() < kMaxVideoQueue + 2 && !vf.data.empty())
+            m_vpool.push_back(std::move(vf.data));
+    }
     m_vq.clear();
     m_aq.clear();
     m_qcvEmpty.notify_all();
+}
+
+std::vector<uint8_t> SmfPlayer::acquireVideoBuffer() {
+    const size_t need = (size_t)m_width * m_height * 4 + 64;
+    {
+        std::lock_guard<std::mutex> lk(m_qmtx);
+        if (!m_vpool.empty()) {
+            std::vector<uint8_t> buf = std::move(m_vpool.back());
+            m_vpool.pop_back();
+            if (buf.size() >= need) return buf;
+        }
+    }
+    return std::vector<uint8_t>(need);
+}
+
+void SmfPlayer::releaseVideoBuffer(std::vector<uint8_t>&& buf) {
+    if (buf.empty()) return;
+    std::lock_guard<std::mutex> lk(m_qmtx);
+    if (m_vpool.size() < kMaxVideoQueue + 2) {
+        m_vpool.push_back(std::move(buf));
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -436,6 +472,9 @@ void SmfPlayer::play() {
         seekMs(0);
         m_audio.setPaused(false);
         wallClockReset();
+    } else if (s == SmfState::Stopped || s == SmfState::Opening) {
+        m_audio.setPaused(false);
+        wallClockReset();
     } else {
         m_audio.setPaused(false);
         wallClockResume();
@@ -462,6 +501,10 @@ void SmfPlayer::stop() {
     m_feederStarted = false;
     m_audio.clear();
     flushQueues();
+    {
+        std::lock_guard<std::mutex> lk(m_qmtx);
+        m_vpool.clear();
+    }
     m_baseMs = 0;
     m_playedFrames = 0;
     wallClockReset();
@@ -485,29 +528,92 @@ void SmfPlayer::setVolume(float v) { m_audio.setVolume(v); }
 // ---------------------------------------------------------------------------
 
 int64_t SmfPlayer::positionMs() const {
-    int64_t base = m_baseMs.load();
-    if (m_astream >= 0 && m_audio.isOpen()) {
-        return base + (m_playedFrames.load() * 1000) / 48000;
-    }
-    return base + wallClockMs();
+    return masterClockMs();
 }
 
 int64_t SmfPlayer::masterClockMs() const {
-    // Prefer the audio device clock when audio is present and running; it is the
-    // most stable reference and matches what the user hears.
+    // Prefer the audio device clock while audio is still playing; if the audio
+    // stream is shorter than video and has already drained at EOF, continue on
+    // the wall clock so the tail video frames still finish smoothly.
+    const int64_t base = m_baseMs.load();
     if (m_astream >= 0 && m_audio.isOpen()) {
         int64_t frames = m_audio.playedFrames();
         const_cast<SmfPlayer*>(this)->m_playedFrames.store(frames);
-        return m_baseMs.load() + (frames * 1000) / 48000;
+        int64_t audioMs = base + (frames * 1000) / 48000;
+        if (m_eof.load() && m_audio.isDrained()) {
+            int64_t wallMs = base + wallClockMs();
+            return (wallMs > audioMs) ? wallMs : audioMs;
+        }
+        return audioMs;
     }
-    return m_baseMs.load() + wallClockMs();
+    return base + wallClockMs();
 }
 
 // ---------------------------------------------------------------------------
 // Decoding
 // ---------------------------------------------------------------------------
 
+void SmfPlayer::applySwsColorspace(AVColorSpace cs, AVColorRange range, AVPixelFormat fmt) {
+    if (!m_sws) return;
+
+    int swsCs = SWS_CS_DEFAULT;
+    switch (cs) {
+    case AVCOL_SPC_BT709:       swsCs = SWS_CS_ITU709;    break;
+    case AVCOL_SPC_FCC:         swsCs = SWS_CS_FCC;       break;
+    case AVCOL_SPC_BT470BG:
+    case AVCOL_SPC_SMPTE170M:   swsCs = SWS_CS_ITU601;    break;
+    case AVCOL_SPC_SMPTE240M:   swsCs = SWS_CS_SMPTE240M; break;
+    case AVCOL_SPC_BT2020_NCL:
+    case AVCOL_SPC_BT2020_CL:   swsCs = SWS_CS_BT2020;    break;
+    default:                    swsCs = SWS_CS_DEFAULT;   break;
+    }
+
+    int srcRange = 0;
+    if (range == AVCOL_RANGE_JPEG) {
+        srcRange = 1;
+    } else if (range == AVCOL_RANGE_MPEG) {
+        srcRange = 0;
+    } else {
+        switch (fmt) {
+        case AV_PIX_FMT_YUVJ420P:
+        case AV_PIX_FMT_YUVJ422P:
+        case AV_PIX_FMT_YUVJ444P:
+        case AV_PIX_FMT_YUVJ440P:
+        case AV_PIX_FMT_YUVJ411P:
+            srcRange = 1;
+            break;
+        default:
+            srcRange = 0;
+            break;
+        }
+    }
+
+    if (swsCs == m_swsColorspace && srcRange == m_swsColorRange) return;
+
+    const int* invTable = sws_getCoefficients(swsCs);
+    const int* dstTable = sws_getCoefficients(SWS_CS_DEFAULT);
+    // dstRange=1 (full 0..255 BGRA), brightness=0, contrast=1.0, saturation=1.0
+    int ret = sws_setColorspaceDetails(m_sws, invTable, srcRange, dstTable, 1,
+                                       0, 1 << 16, 1 << 16);
+    m_swsColorspace = swsCs;
+    m_swsColorRange = srcRange;
+    if (ret >= 0) {
+        SMF_INFO("video colorspace: sws_cs=%d range=%s (av_cs=%d av_range=%d)",
+                 swsCs, srcRange ? "full" : "limited", (int)cs, (int)range);
+    } else {
+        SMF_DBG("sws_setColorspaceDetails returned %d (sws_cs=%d range=%d)", ret, swsCs, srcRange);
+    }
+}
+
 bool SmfPlayer::decodeVideo(AVFrame* f, int serial, std::vector<uint8_t>& out, int64_t* ptsMs) {
+    AVColorSpace cs = (f->colorspace != AVCOL_SPC_UNSPECIFIED)
+        ? f->colorspace : (m_vdec ? m_vdec->colorspace : AVCOL_SPC_UNSPECIFIED);
+    AVColorRange cr = (f->color_range != AVCOL_RANGE_UNSPECIFIED)
+        ? f->color_range : (m_vdec ? m_vdec->color_range : AVCOL_RANGE_UNSPECIFIED);
+    AVPixelFormat pf = (f->format >= 0)
+        ? (AVPixelFormat)f->format : (m_vdec ? m_vdec->pix_fmt : AV_PIX_FMT_NONE);
+    applySwsColorspace(cs, cr, pf);
+
     uint8_t* dst[4] = { out.data(), nullptr, nullptr, nullptr };
     int dstStride[4] = { m_width * 4, 0, 0, 0 };
     sws_scale(m_sws, f->data, f->linesize, 0, m_height, dst, dstStride);
@@ -562,6 +668,10 @@ void SmfPlayer::readerLoop() {
             m_eof = false;
             m_audio.clear();
             flushQueues();
+    {
+        std::lock_guard<std::mutex> lk(m_qmtx);
+        m_vpool.clear();
+    }
             SMF_INFO("seek applied -> %lld ms (serial %d)", (long long)target, m_serial.load());
         }
 
@@ -576,10 +686,11 @@ void SmfPlayer::readerLoop() {
                 avcodec_send_packet(m_vdec, nullptr);
                 while (avcodec_receive_frame(m_vdec, m_vframe) == 0) {
                     if (m_seekTargetMs.load() >= 0) break;
-                    std::vector<uint8_t> buf((size_t)m_width * m_height * 4 + 64);
+                    std::vector<uint8_t> buf = acquireVideoBuffer();
                     int serial = m_serial.load();
                     int64_t pts = 0;
                     decodeVideo(m_vframe, serial, buf, &pts);
+                    av_frame_unref(m_vframe);
                     {
                         std::unique_lock<std::mutex> lk(m_qmtx);
                         m_qcvEmpty.wait(lk, [&] { return m_vq.size() < kMaxVideoQueue || !m_run; });
@@ -602,7 +713,7 @@ void SmfPlayer::readerLoop() {
                 if (ret != AVERROR(EAGAIN)) break;
                 if (avcodec_receive_frame(m_vdec, m_vframe) < 0) break;
                 if (!m_run || m_seekTargetMs.load() >= 0) { av_frame_unref(m_vframe); break; }
-                std::vector<uint8_t> buf((size_t)m_width * m_height * 4 + 64);
+                std::vector<uint8_t> buf = acquireVideoBuffer();
                 int serial = m_serial.load();
                 int64_t pts = 0;
                 decodeVideo(m_vframe, serial, buf, &pts);
@@ -619,7 +730,7 @@ void SmfPlayer::readerLoop() {
             if (ret >= 0) {
                 while (avcodec_receive_frame(m_vdec, m_vframe) == 0) {
                     if (!m_run || m_seekTargetMs.load() >= 0) { av_frame_unref(m_vframe); break; }
-                    std::vector<uint8_t> buf((size_t)m_width * m_height * 4 + 64);
+                    std::vector<uint8_t> buf = acquireVideoBuffer();
                     int serial = m_serial.load();
                     int64_t pts = 0;
                     decodeVideo(m_vframe, serial, buf, &pts);
@@ -679,12 +790,14 @@ void SmfPlayer::readerLoop() {
 
     m_qcvFull.notify_all();
     if (m_run && m_eof) {
-        // Give the queues a moment to drain before reporting end.
+        // Give the queues and DirectSound ring a moment to drain before reporting end.
         for (int i = 0; i < 600 && m_run; ++i) {
+            bool qEmpty = false;
             {
                 std::lock_guard<std::mutex> lk(m_qmtx);
-                if (m_vq.empty() && m_aq.empty()) break;
+                qEmpty = m_vq.empty() && m_aq.empty();
             }
+            if (qEmpty && (m_astream < 0 || m_audio.isDrained())) break;
             Sleep(50);
         }
         if (m_run) m_state = SmfState::EndOfStream;
@@ -715,30 +828,51 @@ void SmfPlayer::presenterLoop() {
             m_qcvEmpty.notify_all();
         }
         if (!have) continue;
-        if (!m_run) break;
+        if (!m_run) { releaseVideoBuffer(std::move(f.data)); break; }
 
         if (f.serial != lastSerial) { lastSerial = f.serial; }
 
-        // Wait until it is this frame's time to be shown.
+        // Wait until playback is running and it is this frame's time to be shown.
+        int64_t diff = 0;
         for (;;) {
             if (!m_run || m_seekTargetMs.load() >= 0 || f.serial != m_serial.load()) break;
             SmfState st = m_state.load();
-            if (st == SmfState::Paused) { Sleep(5); continue; }
-            if (st == SmfState::Stopped || st == SmfState::EndOfStream) break;
+            if (st == SmfState::Paused || st == SmfState::Stopped || st == SmfState::Opening) {
+                Sleep(5);
+                continue;
+            }
+            if (st == SmfState::EndOfStream) break;
             int64_t now = masterClockMs();
-            int64_t diff = f.ptsMs - now;
+            diff = f.ptsMs - now;
             if (diff <= 2) break;                       // due (or late)
             if (diff > 1000) diff = 1000;
-            Sleep((DWORD)(diff > 10 ? 5 : 1));
+            Sleep((DWORD)(diff > 15 ? 5 : 1));
         }
-        if (!m_run) break;
-        if (f.serial != m_serial.load()) continue;      // superseded by a seek
-        if (skipPresent) continue;
+        if (!m_run) { releaseVideoBuffer(std::move(f.data)); break; }
+        if (f.serial != m_serial.load() || skipPresent) {
+            releaseVideoBuffer(std::move(f.data));
+            continue;
+        }
 
-        if (!vo->isReady()) continue;
-        if (!vo->present(f.data.data(), m_width * 4)) {
-            // Presentation failed (e.g. device lost) - keep going, drop the frame.
+        // Drop a stale frame if we are >80 ms behind and a newer frame is already ready.
+        if (diff < -80) {
+            bool hasNewer = false;
+            {
+                std::lock_guard<std::mutex> lk(m_qmtx);
+                hasNewer = !m_vq.empty();
+            }
+            if (hasNewer) {
+                releaseVideoBuffer(std::move(f.data));
+                continue;
+            }
         }
+
+        if (vo->isReady()) {
+            if (!vo->present(f.data.data(), m_width * 4)) {
+                // Presentation failed (e.g. device lost) - keep going, drop the frame.
+            }
+        }
+        releaseVideoBuffer(std::move(f.data));
     }
 }
 
