@@ -313,6 +313,9 @@ A/B 也都正常。
 * 如果以后换了引擎版本、对话框标题不再匹配，这段逻辑会安静地什么都不做（不会误伤
   其他对话框）。
 * 100% 缩放下走的是引擎原本的布局，与旧版本行为一致。
+
+> 后续完善（无 `window.ini` 记忆时的默认窗口缩放、预览文字缩放、拖拽防闪烁、重复字体去重）详见第 15 节。
+
 ## 13. 自动换行与字形宽度修复（1.5.3）
 
 > 引擎排版逻辑的完整梳理（函数地图、字段表、循环流程、调试方法、修改指南）见
@@ -469,3 +472,39 @@ A/B 也都正常。
 * **`FakeMovieHost.exe` 自动化验证**：
   * 2 s 音频 + 4 s 视频（`yuv444p` H.264/AAC）：2 s 音频耗尽无缝切 QPC 墙钟，4 s 正常进入 `EndOfStream` 返回 `stopped`；
   * `cn_ef_sr_iw00.mp4` 命中前缀触发 3000 ms 淡出，`test_ef_sr_shortaudio.mp4` 与 `OP00_SuperKaguya.mkv` 不命中前缀瞬间关闭，均 `ExitCode=0`。
+
+## 15. 字体设置窗口高 DPI 完整修复与重复字体去重
+
+在 1.4.0 初版（第 12 节）的基础上，结合对 `SiglusEngine_CHS_RECOMPILE.exe` 中 `cfg_wnd_solo_font`（`C_cfg_wnd_base` / `C_cfg_wnd_func_font`）与 `C_window_base::window_proc` 的静态分析，在 `fontdlg.cpp` 中彻底解决了高 DPI 下的剩余四个问题：
+
+### 15.1 新存档默认窗口尺寸缩放与最小尺寸保护
+
+* **根因**：EXE 的 manifest 声明了 `True/PM`（Per-Monitor DPI Aware），对话框外框与 `DEFAULT_GUI_FONT` 会随系统缩放，但 `C_cfg_wnd_func_font` 写死了 96-DPI 初始客户区尺寸 `480×410`。新开存档时 `savedata*/window.ini` 中没有 `<cfg_wnd_solo_font><window_rect>`，窗口维持 `480×410` 导致右侧单选按钮（「有描边」「均有」）被裁切到窗外。
+* **修复**：
+  * 改为在 `WM_SHOWWINDOW`（引擎已完成全部子控件创建及 `load_ini_window_rect` 后、首帧显示前）同步执行初始化与重排（保留 `WM_APP` 兜底）；
+  * 按 `MulDiv(px, dpi, 96)` 统一计算任意 >100% 缩放（125% / 150% / 175% / 200% / 250%…）下的控件间距与尺寸；
+  * 检测到窗口仍为未缩放默认尺寸（客户区 ≤ `500×430`）时，自动按 DPI 放大至默认客户区（200% DPI 下 ≥ `960×820`）并约束在当前显示器工作区 `rcWork` 内；若 `window.ini` 已有满足最小尺寸的记忆矩形则予以保留；
+  * 拦截 `WM_GETMINMAXINFO` 强制缩放后的 `ptMinTrackSize`，防止手动缩窄时控件重叠或裁切，并支持多屏切换时的 `WM_DPICHANGED`。
+
+### 15.2 预览文字（「天使的心跳！Ab1」）随系统 DPI 缩放
+
+* **根因**：`C_cfg_wnd_func_font::frame` 切换字体时写死调用 `CreateFontW(24, ...)`（96-DPI 像素高度 `0x18`）并通过 `WM_SETFONT` 发给预览 `Static` 控件；200% 缩放下 24px 单元高度反而比普通 9pt 界面文字更小，且旧版预览框高度条件 `g_orig[i].h > 2 * fontH`（`32 > 48`）未命中。
+* **修复**：
+  * 按控件样式（`WS_EX_STATICEDGE` / `SS_CENTERIMAGE`）识别预览 `Static` 并子类化（`SampleProc`），拦截发往它的 `WM_SETFONT`，按 `MulDiv(lfHeight, dpi, 96)` 创建缩放后的 `HFONT`（200% DPI 下为 `48px`）并在切换字体与 `WM_NCDESTROY` 时释放旧句柄（无 GDI 泄漏）；
+  * 同步将预览框高度放大为 `MulDiv(32, dpi, 96)`（200% DPI 下为 `64px`）。
+
+### 15.3 拖拽调整窗口大小零闪烁
+
+* **根因**：旧版在 `WM_SIZE` 时先放行给引擎原 `on_size`（把所有子控件瞬间挪回 96-DPI 位置并 `InvalidateRect`），再用 `PostMessageW` 异步重排，且重排时误用快照固定宽高 `g_orig[listIdx].w` / `g_orig[statusIdx].y`，末尾还调用 `InvalidateRect(dlg, nullptr, TRUE)` 强制擦除整个对话框背景并逐像素写日志。
+* **修复**：
+  * 在 `DlgProc` 中同步拦截 `WM_SIZE`（不放行给引擎 96-DPI `on_size`，仅转发给状态栏 `msctls_statusbar32` 保持拖拽角标跟随）；
+  * 依据当前实时 `cr.right` 与 `cr.bottom - statusH` 计算列表框及底部控件位置，用 `BeginDeferWindowPos` / `DeferWindowPos` / `EndDeferWindowPos` 原子更新仅发生变化的控件；
+  * 对话框开启 `WS_CLIPCHILDREN`，去掉拖拽时的全窗背景擦除、重复 `LB_SETITEMHEIGHT` 与高频磁盘日志。
+
+### 15.4 系统字体与游戏自带字体重复去重
+
+* **根因**：游戏通过 `AddFontResourceExW` / `AddFontMemResourceEx` 加载内置字体（如 `QingYuanSP`），当 Windows 系统中也安装了同名字体时，`GDI32!EnumFontFamiliesExW` 会为同一 `(字体名, 字符集)` 触发两次回调；引擎的枚举回调（`0x006BEE60`）与列表构建函数（`0x006BEB80`）未做去重，导致列表框与内部字体数组均出现重复项。
+* **修复**：
+  * 在 `SmfFontDialogInit()` 中增加宿主 IAT Hook `gdi32.dll!EnumFontFamiliesExW`（`Smf_EnumFontFamiliesExW` + `Smf_FontEnumDedupProc`）；
+  * 在全字体枚举（`lpLogfont->lfFaceName` 为空）时，按 `(小写字体名, lfCharSet, 是否 TrueType)` 对回调条目去重，直接跳过重复回调；
+  * 从枚举源头去重后，引擎内部字体向量与 `ListBox` 索引保持严格一致，点击选择与切换「显示非等宽字体」均不受影响。
