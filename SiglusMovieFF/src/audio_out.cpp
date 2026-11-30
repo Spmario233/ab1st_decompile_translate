@@ -8,6 +8,7 @@
 // wdmaud, and driving waveOutWrite/waveOutUnprepareHeader from a feeder thread
 // corrupted memory intermittently (the fault landed in the CRT's memcpy).
 #include "audio_out.h"
+#include <cmath>
 
 #define DIRECTSOUND_VERSION 0x0800
 #define INITGUID
@@ -23,6 +24,15 @@ const DWORD kChunkBytes = 4800 * 4;        // 100 ms per refill
 
 int64_t bytesToFrames(int64_t bytes, int blockAlign) {
     return blockAlign ? bytes / blockAlign : 0;
+}
+
+LONG linearToDsDb(float gain) {
+    if (gain <= 0.0001f) return DSBVOLUME_MIN;
+    if (gain >= 0.9999f) return DSBVOLUME_MAX;
+    double db = 2000.0 * std::log10((double)gain);
+    if (db < (double)DSBVOLUME_MIN) return DSBVOLUME_MIN;
+    if (db > (double)DSBVOLUME_MAX) return DSBVOLUME_MAX;
+    return (LONG)db;
 }
 
 } // namespace
@@ -98,7 +108,7 @@ bool SmfAudioOut::open(int sampleRate, int channels, int bytesPerSample) {
     m_bufBytes = kRingBytes - (kRingBytes % (DWORD)m_blockAlign);
     DSBUFFERDESC desc = { 0 };
     desc.dwSize        = sizeof(desc);
-    desc.dwFlags       = DSBCAPS_GETCURRENTPOSITION2 | DSBCAPS_GLOBALFOCUS;
+    desc.dwFlags       = DSBCAPS_GETCURRENTPOSITION2 | DSBCAPS_GLOBALFOCUS | DSBCAPS_CTRLVOLUME;
     desc.dwBufferBytes = m_bufBytes;
     desc.lpwfxFormat   = &wf;
 
@@ -122,11 +132,16 @@ bool SmfAudioOut::open(int sampleRate, int channels, int bytesPerSample) {
     m_writePos = 0;
     m_lastPlayPos = 0;
     m_playing = false;
+    m_lastDsVol = DSBVOLUME_MAX;
+    m_fadeGain = 1.0f;
     m_writtenBytes = 0;
     m_playedBytes = 0;
     m_playedFrames = 0;
     m_paused = true;     // wait until SmfPlayer::play() unpauses and audio is primed
     m_clearReq = 0;
+
+    // Apply initial volume before starting the feeder thread.
+    applyDsVolume();
 
     // The secondary buffer is started from the feeder thread (below), which is
     // the only thread that ever calls into DirectSound from then on.  Calling
@@ -168,31 +183,24 @@ void SmfAudioOut::clear() {
 bool SmfAudioOut::push(const void* data, size_t bytes) {
     if (!m_buf || !data || !bytes) return false;
 
-    const float vol = m_volume.load();
     std::lock_guard<std::mutex> lk(m_mtx);
     if (m_queue.size() > (size_t)m_rate * m_blockAlign) return false;   // 1 s backlog
 
-    if (vol >= 0.999f) {
-        const char* p = (const char*)data;
-        m_queue.insert(m_queue.end(), p, p + bytes);
-    } else if (vol <= 0.001f) {
-        m_queue.resize(m_queue.size() + bytes, 0);
-    } else {
-        // m_queue is a std::deque (non-contiguous chunks); scale into a
-        // contiguous scratch buffer first instead of indexing &m_queue[base].
-        const int16_t* p = (const int16_t*)data;
-        size_t n = bytes / sizeof(int16_t);
-        std::vector<int16_t> scaled(n);
-        for (size_t i = 0; i < n; ++i) {
-            int v = (int)(p[i] * vol);
-            if (v > 32767) v = 32767; else if (v < -32768) v = -32768;
-            scaled[i] = (int16_t)v;
-        }
-        const char* sp = (const char*)scaled.data();
-        m_queue.insert(m_queue.end(), sp, sp + n * sizeof(int16_t));
-    }
+    const char* p = (const char*)data;
+    m_queue.insert(m_queue.end(), p, p + bytes);
     m_cv.notify_all();
     return true;
+}
+
+void SmfAudioOut::applyDsVolume() {
+    if (!m_buf) return;
+    float gain = m_volume.load() * m_fadeGain.load();
+    LONG dsVol = linearToDsDb(gain);
+    if (dsVol != m_lastDsVol) {
+        if (SUCCEEDED(m_buf->SetVolume(dsVol))) {
+            m_lastDsVol = dsVol;
+        }
+    }
 }
 
 size_t SmfAudioOut::bufferedBytes() const {
@@ -209,6 +217,9 @@ bool SmfAudioOut::isDrained() const {
 
 bool SmfAudioOut::pump() {
     if (!m_buf) return false;
+
+    // Keep hardware buffer attenuation tightly synced with MCI volume and fade.
+    applyDsVolume();
 
     const bool paused = m_paused.load();
     if (paused) {
@@ -358,8 +369,14 @@ void SmfAudioOut::setVolume(float v) {
     if (v < 0.f) v = 0.f;
     if (v > 1.f) v = 1.f;
     m_volume = v;
-    // The gain is applied on push(), so no buffer volume call is made here (that
-    // would double-apply it).
+    m_cv.notify_all();
+}
+
+void SmfAudioOut::setFadeGain(float g) {
+    if (g < 0.f) g = 0.f;
+    if (g > 1.f) g = 1.f;
+    m_fadeGain = g;
+    m_cv.notify_all();
 }
 
 void SmfAudioOut::setPaused(bool paused) {

@@ -43,7 +43,7 @@ Siglus引擎的`Scene.pck`剧本在生成过程中会进行编译，将UTF-8字�
 
 - 本次汉化通过将SiglusEngine.exe升级到**anemoi所使用的版本**，为游戏提供了原生Xbox手柄支持。由于鼠标点击事件的`input.decide.is_up`属性在最新版本的Siglus引擎中已经被废弃，故将其全部等效替代为`input.decide.is_down`的反向布尔值判断。
 
-- 本次汉化将游戏内播放外部视频文件的方式从默认的`Windows Media Player或MCI`改为了`FFmpeg`，解决了部分设备上的兼容性问题。
+- 本次汉化将游戏内播放外部视频文件的方式从默认的`Windows Media Player或MCI`改为了`FFmpeg`，解决了部分设备上的兼容性问题。同时在此基础上，将多个通过OMV格式动态纹理冒充的视频改为`H.264 / yuv444p / aac audio`编码的视频文件（淡入淡出的部分则硬编码在`SiglusMovieFF.dll`里）。
 
 - 本次汉化调用了Siglus引擎自带，但几乎从未被使用过的**3D渲染功能**，从而解决岩泽线H场景演出中因2D渲染模式不支持浮点数和亚像素过渡导致的像素跳变问题。
 

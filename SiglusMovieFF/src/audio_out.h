@@ -35,8 +35,10 @@ public:
     size_t  bufferedBytes() const;
     bool    isDrained() const;
 
-    void setVolume(float v);          // 0.0 .. 1.0
+    void setVolume(float v);          // 0.0 .. 1.0 (MCI stream volume)
     float volume() const { return m_volume; }
+    void setFadeGain(float g);        // 0.0 .. 1.0 (real-time fade multiplier)
+    float fadeGain() const { return m_fadeGain; }
     void setPaused(bool paused);
     bool isPaused() const { return m_paused; }
 
@@ -45,6 +47,7 @@ public:
 private:
     bool pump();                      // top the hardware buffer up; caller holds no lock
     void feederLoop();
+    void applyDsVolume();             // feeder-thread-only: pushes combined volume to DS
 
     IDirectSound8*     m_ds = nullptr;
     IDirectSoundBuffer* m_buf = nullptr;
@@ -58,6 +61,7 @@ private:
     DWORD    m_writePos = 0;          // where we will write next
     DWORD    m_lastPlayPos = 0;       // play cursor observed on previous tick
     bool     m_playing = false;       // feeder-thread-only: IDirectSoundBuffer playing state
+    LONG     m_lastDsVol = 0;         // feeder-thread-only: last applied DS volume (mB)
     std::atomic<int64_t> m_writtenBytes{ 0 };   // total bytes written into DS ring since clear
     std::atomic<int64_t> m_playedBytes{ 0 };    // monotonic bytes consumed by DS since clear
     std::atomic<int64_t> m_playedFrames{ 0 };   // monotonic frames consumed since clear
@@ -70,4 +74,5 @@ private:
     std::atomic<bool>       m_paused{ false };
     std::atomic<int>        m_clearReq{ 0 };
     std::atomic<float>      m_volume{ 1.0f };
+    std::atomic<float>      m_fadeGain{ 1.0f };
 };

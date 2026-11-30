@@ -64,9 +64,24 @@ void SmfPlayer::wallClockPause() {
 
 void SmfPlayer::wallClockResume() {
     int64_t pausedAt = m_pausedAtQpc.exchange(0);
-    if (pausedAt && m_wallBaseQpc.load() != 0) {
-        m_wallBaseQpc = m_wallBaseQpc.load() + (qpcNow() - pausedAt);
+    if (pausedAt) {
+        int64_t delta = qpcNow() - pausedAt;
+        if (m_wallBaseQpc.load() != 0) {
+            m_wallBaseQpc = m_wallBaseQpc.load() + delta;
+        }
+        std::lock_guard<std::mutex> lk(m_clockMtx);
+        if (m_lastAudioQpc != 0) {
+            m_lastAudioQpc += delta;
+        }
     }
+}
+
+void SmfPlayer::resetAudioClockTracking() {
+    if (!m_qpcFreq.QuadPart) QueryPerformanceFrequency(&m_qpcFreq);
+    std::lock_guard<std::mutex> lk(m_clockMtx);
+    m_lastAudioFrames = 0;
+    m_lastAudioQpc = qpcNow();
+    m_audioClockHandoff = false;
 }
 
 SmfPlayer::SmfPlayer() {
@@ -277,9 +292,11 @@ bool SmfPlayer::openCodecs(std::string* error) {
     m_baseMs = 0;
     m_playedFrames = 0;
     m_eof = false;
+    m_fadingOut = false;
     m_serial = 0;
     m_seekTargetMs = -1;
     wallClockReset();
+    resetAudioClockTracking();
     {
         std::lock_guard<std::mutex> lk(m_qmtx);
         m_codecsReady = true;
@@ -344,6 +361,7 @@ void SmfPlayer::flushQueues() {
     }
     m_vq.clear();
     m_aq.clear();
+    m_aqCount.store(0);
     m_qcvEmpty.notify_all();
 }
 
@@ -470,11 +488,17 @@ void SmfPlayer::play() {
     }
     if (s == SmfState::EndOfStream) {
         seekMs(0);
+        m_audio.setFadeGain(1.0f);
+        if (m_vout) m_vout->setFadeOverlay(0.0f);
         m_audio.setPaused(false);
         wallClockReset();
+        resetAudioClockTracking();
     } else if (s == SmfState::Stopped || s == SmfState::Opening) {
+        m_audio.setFadeGain(1.0f);
+        if (m_vout) m_vout->setFadeOverlay(0.0f);
         m_audio.setPaused(false);
         wallClockReset();
+        resetAudioClockTracking();
     } else {
         m_audio.setPaused(false);
         wallClockResume();
@@ -492,6 +516,7 @@ void SmfPlayer::pause() {
 }
 
 void SmfPlayer::stop() {
+    m_fadingOut = false;
     m_run = false;
     m_qcvEmpty.notify_all();
     m_qcvFull.notify_all();
@@ -500,6 +525,11 @@ void SmfPlayer::stop() {
     m_feeder.join();
     m_feederStarted = false;
     m_audio.clear();
+    m_audio.setFadeGain(1.0f);
+    if (m_vout) {
+        m_vout->setFadeOverlay(0.0f);
+        m_vout->setDeferHide(false);
+    }
     flushQueues();
     {
         std::lock_guard<std::mutex> lk(m_qmtx);
@@ -508,9 +538,96 @@ void SmfPlayer::stop() {
     m_baseMs = 0;
     m_playedFrames = 0;
     wallClockReset();
+    resetAudioClockTracking();
     m_eof = false;
     m_state = SmfState::Stopped;
     SMF_INFO("playback stopped");
+}
+
+bool SmfPlayer::fadeOut(int durationMs, uint8_t r, uint8_t g, uint8_t b) {
+    if (durationMs <= 0 || !m_run || !hasVideoOut()) return false;
+    SmfState st = m_state.load();
+    if (st != SmfState::Playing && st != SmfState::EndOfStream && st != SmfState::Paused) {
+        return false;
+    }
+
+    SmfVideoOut* vo = m_vout ? m_vout : &m_voutLocal;
+    HWND hwnd = vo->window();
+    if (!hwnd || !IsWindow(hwnd)) return false;
+    HWND parent = GetParent(hwnd);
+
+    if (!m_qpcFreq.QuadPart) QueryPerformanceFrequency(&m_qpcFreq);
+
+    SMF_INFO("fadeOut begin: %d ms rgb(%u,%u,%u) at pos=%lld ms state=%d",
+             durationMs, (unsigned)r, (unsigned)g, (unsigned)b,
+             (long long)positionMs(), (int)st);
+
+    m_fadingOut = true;
+    vo->setFadeOverlay(0.0f, r, g, b);
+    if (!IsWindowVisible(hwnd)) {
+        ShowWindow(hwnd, SW_SHOWNA);
+    }
+    m_qcvFull.notify_all();
+
+    const int64_t startQpc = qpcNow();
+    bool aborted = false;
+
+    for (;;) {
+        if (!m_run || !IsWindow(hwnd)) { aborted = true; break; }
+        if (parent && (!IsWindow(parent) || !IsWindowVisible(parent))) { aborted = true; break; }
+
+        MSG msg;
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+            if (msg.message == WM_QUIT) {
+                PostQuitMessage((int)msg.wParam);
+                aborted = true;
+                break;
+            }
+            if (msg.message == WM_CLOSE && (msg.hwnd == parent || msg.hwnd == hwnd)) {
+                PostMessageW(msg.hwnd, msg.message, msg.wParam, msg.lParam);
+                aborted = true;
+                break;
+            }
+            // Swallow stray clicks/keys on the game/movie window during fade-out
+            // so they don't accidentally skip the post-movie black pause.
+            if (msg.message == WM_LBUTTONDOWN || msg.message == WM_LBUTTONUP ||
+                msg.message == WM_RBUTTONDOWN || msg.message == WM_RBUTTONUP ||
+                msg.message == WM_KEYDOWN || msg.message == WM_KEYUP ||
+                msg.message == WM_CHAR) {
+                continue;
+            }
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        if (aborted) break;
+
+        int64_t elapsedMs = (qpcNow() - startQpc) * 1000 / m_qpcFreq.QuadPart;
+        if (elapsedMs < 0) elapsedMs = 0;
+        float frac = (float)elapsedMs / (float)durationMs;
+        if (frac >= 1.0f) {
+            vo->setFadeOverlay(1.0f, r, g, b);
+            m_audio.setFadeGain(0.0f);
+            break;
+        }
+        vo->setFadeOverlay(frac, r, g, b);
+        m_audio.setFadeGain(1.0f - frac);
+        Sleep(8);
+    }
+
+    if (!aborted) {
+        // Wait briefly for presenterLoop to present the final 100% solid frame.
+        for (int i = 0; i < 25 && m_run && IsWindow(hwnd); ++i) {
+            if (vo->lastPresentedFadeAlpha() >= 0.999f) break;
+            Sleep(5);
+        }
+    }
+
+    m_fadingOut = false;
+    vo->setDeferHide(false);
+    SMF_INFO("fadeOut %s (elapsed=%lld ms)",
+             aborted ? "aborted" : "completed",
+             (long long)((qpcNow() - startQpc) * 1000 / m_qpcFreq.QuadPart));
+    return !aborted;
 }
 
 void SmfPlayer::seekMs(int64_t ms) {
@@ -532,17 +649,47 @@ int64_t SmfPlayer::positionMs() const {
 }
 
 int64_t SmfPlayer::masterClockMs() const {
-    // Prefer the audio device clock while audio is still playing; if the audio
-    // stream is shorter than video and has already drained at EOF, continue on
-    // the wall clock so the tail video frames still finish smoothly.
+    // Prefer the audio device clock while audio is still advancing.  If the
+    // audio stream is shorter than video (e.g. 259s audio + 261s video) and
+    // drains BEFORE the reader hits container EOF, seamlessly hand off to QPC
+    // wall-clock time from the last observed audio timestamp so the remaining
+    // video frames still present and reach EOF instead of deadlocking.
     const int64_t base = m_baseMs.load();
     if (m_astream >= 0 && m_audio.isOpen()) {
         int64_t frames = m_audio.playedFrames();
         const_cast<SmfPlayer*>(this)->m_playedFrames.store(frames);
         int64_t audioMs = base + (frames * 1000) / 48000;
-        if (m_eof.load() && m_audio.isDrained()) {
-            int64_t wallMs = base + wallClockMs();
-            return (wallMs > audioMs) ? wallMs : audioMs;
+
+        std::lock_guard<std::mutex> lk(m_clockMtx);
+        if (frames > m_lastAudioFrames) {
+            m_lastAudioFrames = frames;
+            m_lastAudioQpc = qpcNow();
+            m_audioClockHandoff = false;
+            return audioMs;
+        }
+        if (m_state.load() != SmfState::Playing) {
+            return audioMs;
+        }
+        if (m_audio.isDrained() && m_aqCount.load() == 0) {
+            int64_t nowQpc = qpcNow();
+            int64_t stalledMs = (m_qpcFreq.QuadPart && m_lastAudioQpc)
+                ? ((nowQpc - m_lastAudioQpc) * 1000 / m_qpcFreq.QuadPart)
+                : 0;
+            if (m_lastAudioFrames > 0 || m_eof.load() || stalledMs > 250) {
+                if (!m_audioClockHandoff) {
+                    m_audioClockHandoff = true;
+                    if (m_lastAudioFrames == 0 && !m_eof.load()) {
+                        m_lastAudioQpc = nowQpc;
+                    }
+                    SMF_INFO("clock: audio drained at %lld ms (eof=%d), continuing on wall clock",
+                             (long long)audioMs, (int)m_eof.load());
+                }
+                int64_t extraMs = (m_qpcFreq.QuadPart && m_lastAudioQpc)
+                    ? ((nowQpc - m_lastAudioQpc) * 1000 / m_qpcFreq.QuadPart)
+                    : 0;
+                if (extraMs < 0) extraMs = 0;
+                return audioMs + extraMs;
+            }
         }
         return audioMs;
     }
@@ -665,6 +812,7 @@ void SmfPlayer::readerLoop() {
             m_baseMs = target;
             m_playedFrames = 0;
             wallClockReset();
+            resetAudioClockTracking();
             m_eof = false;
             m_audio.clear();
             flushQueues();
@@ -696,6 +844,33 @@ void SmfPlayer::readerLoop() {
                         m_qcvEmpty.wait(lk, [&] { return m_vq.size() < kMaxVideoQueue || !m_run; });
                         if (!m_run) break;
                         m_vq.push_back({ std::move(buf), pts, serial });
+                    }
+                    m_qcvFull.notify_all();
+                }
+            }
+            if (m_adec && m_astream >= 0 && m_swr) {
+                avcodec_send_packet(m_adec, nullptr);
+                while (avcodec_receive_frame(m_adec, m_aframe) == 0) {
+                    if (!m_run || m_seekTargetMs.load() >= 0) { av_frame_unref(m_aframe); break; }
+                    int outSamples = (int)av_rescale_rnd(
+                        swr_get_delay(m_swr, m_adec->sample_rate) + m_aframe->nb_samples,
+                        48000, m_adec->sample_rate, AV_ROUND_UP);
+                    if (outSamples <= 0) { av_frame_unref(m_aframe); continue; }
+                    std::vector<uint8_t> pcm((size_t)outSamples * 2 * 2);
+                    uint8_t* outp[1] = { pcm.data() };
+                    int got = swr_convert(m_swr, outp, outSamples,
+                                          (const uint8_t**)m_aframe->extended_data,
+                                          m_aframe->nb_samples);
+                    av_frame_unref(m_aframe);
+                    if (got <= 0) continue;
+                    pcm.resize((size_t)got * 2 * 2);
+                    APacket ap{ std::move(pcm), 0, m_serial.load(), got };
+                    {
+                        std::unique_lock<std::mutex> lk(m_qmtx);
+                        m_qcvEmpty.wait(lk, [&] { return m_aq.size() < kMaxAudioQueue || !m_run; });
+                        if (!m_run) break;
+                        m_aq.push_back(std::move(ap));
+                        m_aqCount.store(m_aq.size());
                     }
                     m_qcvFull.notify_all();
                 }
@@ -773,6 +948,7 @@ void SmfPlayer::readerLoop() {
                     m_qcvEmpty.wait(lk, [&] { return m_aq.size() < kMaxAudioQueue || !m_run; });
                     if (!m_run) break;
                     m_aq.push_back(std::move(ap));
+                    m_aqCount.store(m_aq.size());
                     lk.unlock();
                     m_qcvFull.notify_all();
                 }
@@ -800,7 +976,16 @@ void SmfPlayer::readerLoop() {
             if (qEmpty && (m_astream < 0 || m_audio.isDrained())) break;
             Sleep(50);
         }
-        if (m_run) m_state = SmfState::EndOfStream;
+        // Let the final video frame stay visible for one frame slot before EOS.
+        if (m_run && !m_fadingOut.load()) {
+            DWORD frameMs = (m_frameRate > 1.0) ? (DWORD)(1000.0 / m_frameRate) : 33;
+            if (frameMs > 100) frameMs = 100;
+            Sleep(frameMs);
+        }
+        if (m_run) {
+            m_state = SmfState::EndOfStream;
+            SMF_INFO("playback reached EndOfStream");
+        }
     }
 }
 
@@ -819,6 +1004,14 @@ void SmfPlayer::presenterLoop() {
         {
             std::unique_lock<std::mutex> lk(m_qmtx);
             if (m_vq.empty()) {
+                if (m_fadingOut.load()) {
+                    lk.unlock();
+                    if (!skipPresent && vo->isReady()) {
+                        vo->presentLastFrame();
+                    }
+                    Sleep(16);
+                    continue;
+                }
                 m_qcvFull.wait_for(lk, std::chrono::milliseconds(50));
                 if (m_vq.empty()) continue;
             }
@@ -838,7 +1031,12 @@ void SmfPlayer::presenterLoop() {
             if (!m_run || m_seekTargetMs.load() >= 0 || f.serial != m_serial.load()) break;
             SmfState st = m_state.load();
             if (st == SmfState::Paused || st == SmfState::Stopped || st == SmfState::Opening) {
-                Sleep(5);
+                if (m_fadingOut.load() && st == SmfState::Paused && !skipPresent && vo->isReady()) {
+                    vo->presentLastFrame();
+                    Sleep(16);
+                } else {
+                    Sleep(5);
+                }
                 continue;
             }
             if (st == SmfState::EndOfStream) break;
@@ -891,6 +1089,7 @@ void SmfPlayer::audioFeedLoop() {
             }
             a = std::move(m_aq.front());
             m_aq.pop_front();
+            m_aqCount.store(m_aq.size());
             have = true;
             m_qcvEmpty.notify_all();
         }

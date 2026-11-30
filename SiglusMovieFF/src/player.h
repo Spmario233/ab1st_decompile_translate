@@ -37,6 +37,11 @@ public:
     void stop();                       // stop and rewind to the beginning
     void seekMs(int64_t ms);
 
+    // Smoothly fades video to RGB (0..255) and audio to silence over durationMs
+    // while keeping video/audio running (and holding the final frame if EOF is
+    // reached during the fade).  Pumps Win32 messages on the calling thread.
+    bool fadeOut(int durationMs, uint8_t r = 0, uint8_t g = 0, uint8_t b = 0);
+
     void setVolume(float v);
     float volume() const { return m_audio.volume(); }
 
@@ -124,6 +129,7 @@ private:
     std::condition_variable m_readyCv;    // signalled when the open attempt ends
     std::deque<VFrame>      m_vq;
     std::deque<APacket>     m_aq;
+    std::atomic<size_t>     m_aqCount{ 0 };
     std::vector<std::vector<uint8_t>> m_vpool;  // recycled BGRA frame buffers
     static const size_t kMaxVideoQueue = 16;
     static const size_t kMaxAudioQueue = 128;
@@ -154,19 +160,25 @@ private:
     std::atomic<int64_t> m_playedFrames{ 0 }; // audio frames played in this serial
     std::atomic<bool> m_eof{ false };
     std::atomic<bool> m_feederStarted{ false };
+    std::atomic<bool> m_fadingOut{ false };
 
-    // Wall-clock fallback used when there is no audio clock.  wallClockMs() is
-    // the number of milliseconds the current serial has actually been running,
-    // excluding paused time.
+    // Wall-clock fallback used when there is no audio clock, or when audio is
+    // shorter than video and drains before the video stream hits EOF.
     LARGE_INTEGER m_qpcFreq{ {0} };
     std::atomic<int64_t> m_wallBaseQpc{ 0 };
     std::atomic<int64_t> m_pausedAtQpc{ 0 };
+
+    mutable std::mutex m_clockMtx;
+    mutable int64_t    m_lastAudioFrames = 0;
+    mutable int64_t    m_lastAudioQpc = 0;
+    mutable bool       m_audioClockHandoff = false;
 
     int64_t qpcNow() const;
     int64_t wallClockMs() const;
     void    wallClockReset();
     void    wallClockPause();
     void    wallClockResume();
+    void    resetAudioClockTracking();
     int64_t wallClockQpcBase() const { return m_wallBaseQpc.load(); }
     void    setWallBase(int64_t v) { m_wallBaseQpc = v; }
 

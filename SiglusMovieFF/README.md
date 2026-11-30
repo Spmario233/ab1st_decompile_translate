@@ -7,8 +7,8 @@
 
 ## 1. 为什么用「劫持 MCI」这个切入点
 
-静态分析 `SiglusEngine_CHS_RECOMPILE.exe` 得到的事实（详见
-`../SiglusEngine_movie_analysis.md`）：
+静态分析 `SiglusEngine_CHS_RECOMPILE.exe` 得到的事实（引擎原生全屏视频与对象视频 OMV 的完整流程详见
+[`docs/original-movie-playback.md`](docs/original-movie-playback.md)）：
 
 * 引擎的全部视频播放最终都走 `WINMM!mciSendStringW`，命令字符串是明文可读的：
   `open "%s" type %s alias SiglusMCIMovie wait` / `window ... handle <hwnd>` /
@@ -81,11 +81,12 @@ FakeMovieHost.exe "<游戏>\mov\OP00.wmv" 20
 | `seek <A> to N` | `avformat_seek_file` + 刷新解码器与队列（串行号使旧帧失效） |
 | `pause` / `resume` / `stop` / `close` | 实现；`stop`/`close` 会 join 线程并释放 |
 
-* 解码：`avcodec`，`thread_count=0` 让 FFmpeg 自行协商（**不能**对 wmv3 强制 `FF_THREAD_FRAME`）。
-* 音视频同步：以 DirectSound 播放游标为主时钟；无音轨时用 QPC 墙钟（暂停/续播会重基准）。
-* 音频：48 kHz 立体声 PCM16，0.5 s 环形次级缓冲，`swresample` 重采样；
+* 解码：`avcodec`，视频解码线程上限为 `<= 4`（避免 32 位进程在高核数 CPU 下因 H.264 帧线程占用过多虚拟地址空间，且不强制 `FF_THREAD_FRAME`）。
+* 色彩转换：`swscale` 依据解码帧/上下文的 `colorspace` 与 `color_range` 调用 `sws_setColorspaceDetails`（正确处理 BT.709 / BT.601 / Limited / Full Range），并复用 BGRA 帧缓冲池减少堆抖动。
+* 音视频同步：以 DirectSound 单调累计播放帧数为主时钟；无音轨或音轨早于视频流耗尽时无缝切回 QPC 墙钟（暂停/续播会自动重基准）。
+* 音频：48 kHz 立体声 PCM16，1.0 s 环形次级缓冲（`DSBCAPS_CTRLVOLUME` 硬件实时音量衰减），`swresample` 重采样；
   **所有 DirectSound 调用只发生在 feeder 线程**。
-* 视频：1280×720 的 BGRA 纹理 + 一个 triangle strip，`PRESENT_INTERVAL_IMMEDIATE`。
+* 视频：D3D9 动态 BGRA 纹理 + triangle strip（`PRESENT_INTERVAL_IMMEDIATE`），支持在视频之上叠加全客户区纯色半透明淡出层与尾帧重绘；D3D9 不可用时回退 GDI。
 
 ## 5. 自测结果
 
@@ -379,3 +380,92 @@ A/B 也都正常。
   不会写坏文件。
 * 行尾悬挂不设次数上限：理论上整行都是标点时会一路悬挂。正常文本不会出现。
 * 宽度表修正只影响非 ASCII 字符的“表里为 1”的项，ASCII 和半角片假名保持半角。
+
+## 14. 视频解码稳定性修复与片尾淡出支持（1.5.6 – 1.5.9）
+
+> 引擎原生全屏视频（`mov.*`）与对象视频（`.omv`）的逆向流程总结见
+> [`docs/original-movie-playback.md`](docs/original-movie-playback.md)。
+
+为支持汉化版使用高画质 H.264（`yuv444p` / BT.709）+ AAC 的 MP4 视频替换原版 OMV 片尾演出，
+并解决实际游戏运行中暴露出的播放兼容性、崩溃、卡顿与过渡闪烁问题，1.5.6 – 1.5.9 依次完成了以下改动：
+
+### 14.1 强制全屏视频走 MCI 管线与测试宿主保护（1.5.6）
+
+* **强制 MCI 补丁（`dllmain.cpp` `patchForceMciMode`）**：当玩家存档目录 `savedata*/system.ini` 中
+  `#MOVIE_TYPE = 1` 时，引擎会走 WMP ActiveX 路径而完全绕过 `SiglusMovieFF.dll`（Windows 自带 WMP
+  无法解码 `yuv444p` H.264）。现于 `RVA 0x1DA095` 校验 9 字节签名 `8B 40 10 89 87 A0 00 00 00`
+  后，将 `mov eax, [eax+0x10]` 原地改为 `xor eax, eax; nop`（`31 C0 90`），强制 `C_mov::movie_type = 0`
+  统一走 MCI + FFmpeg。
+* **宿主守卫**：`DllMain` 中 `SmfTextFixPatch()` 仅在 `IsSiglusHost()` 为真时执行，避免在
+  `FakeMovieHost.exe` 等测试宿主上读取引擎 RVA 导致崩溃。
+
+### 14.2 崩溃、卡顿与色彩修复（1.5.6）
+
+* **修复音量缩放导致的堆破坏崩溃（`audio_out.cpp`）**：旧版 `SmfAudioOut::push()` 在音量处于
+  `(0.001, 0.999)` 时对非连续容器 `std::deque<char>` 按线性指针 `&m_queue[base]` 写入缩放后 PCM，
+  会直接踩坏进程堆与显卡驱动内存（表现为 `nvd3dum.dll` 读 `0xFFFAFFF7` 崩溃 / `STATUS_HEAP_CORRUPTION`）。
+  1.5.6 先改用连续缓冲，1.5.7 进一步升级为 DirectSound 硬件音量控制并彻底移除 `push()` 阶段的软件缩放。
+* **重写 DirectSound 环形缓冲与单调播放时钟（`audio_out.h` / `audio_out.cpp`）**：
+  * 旧版以 `(play - 0) % 96000` 计算已播帧数且用 `m_bufBytes - play` 估算空闲空间，导致时钟每 0.5 s 回绕、
+    画面在 0.5 s 处冻结且音频循环重复一小段。
+  * 现改为 1.0 s 环形缓冲（192,000 字节），由 feeder 线程每 5 ms 追踪单调累加的 `m_writtenBytes` /
+    `m_playedBytes` / `m_playedFrames`，按 `written - played` 精确计算剩余空间并在耗尽时停止播放防止循环脏数据。
+  * `SetCooperativeLevel` 在前台窗口失败时回退到 `GetDesktopWindow() + DSSCL_NORMAL`，解决后台或测试宿主下
+    `DSERR_PRIOLEVELNEEDED` 导致无声/时钟不动的问题。
+* **色彩空间与解码管线优化（`player.h` / `player.cpp`）**：
+  * 新增 `applySwsColorspace()`，按帧/解码器的 `AVColorSpace` 与 `AVColorRange` 调用
+    `sws_setColorspaceDetails`，修正 BT.709 / Full Range 视频偏色与灰阶发灰。
+  * 新增 BGRA 帧缓冲池（`m_vpool`）复用帧内存，音频队列上限提升至 `128`，视频解码线程限制 `<= 4`；
+    `presenterLoop` 在 `Stopped` / `Opening` 期间不再提前消耗帧，并在落后 >80 ms 且队列有新帧时自动丢帧追赶。
+
+### 14.3 短音频长视频 EOF 时钟死锁修复（1.5.7）
+
+* 若视频中音轨时长短于视频轨（例如 `cn_ef_sr_iw00.mp4` 音频 259 s、视频 261 s），旧版
+  `masterClockMs()` 仅在 `m_eof && m_audio.isDrained()` 时才切回墙钟；而音频耗尽时视频队列已满且
+  `readerLoop` 尚未读到文件尾，导致时钟永久卡死在 259 s、视频播完后不返回 `"stopped"` 也无法自动跳转下一条剧本指令。
+* 修复（`player.h` / `player.cpp`）：
+  * `masterClockMs()` 追踪最近推进的音频帧数与 QPC 时间戳，一旦播放中检测到 `m_audio.isDrained()` 且
+    音频队列为空，立即无缝接管 QPC 墙钟继续推进剩余视频帧；
+  * `readerLoop()` 到达 `AVERROR_EOF` 时同时刷出音频解码器剩余帧，并保留尾帧完整显示时长后再置
+    `SmfState::EndOfStream`。
+
+### 14.4 硬件同步音量与 `cn_ef_sr_*` 音画同步淡出 + 零闪烁过渡（1.5.7 – 1.5.9）
+
+为使全屏 MP4 片尾在视觉上还原原版 OMV 的 3000 ms 淡出（自然播完或中途跳过均平滑过渡至黑屏/白屏，且结尾无旧 CG 闪烁），
+实现了完整淡出链路：
+
+1. **DirectSound 硬件实时音量（`audio_out.h` / `audio_out.cpp`）**：
+   次级缓冲启用 `DSBCAPS_CTRLVOLUME`，在 `pump()` 中将 `MCI 音量 × 淡出增益` 换算为对数毫分贝（`2000 * log10(gain)`）
+   实时写入 `IDirectSoundBuffer::SetVolume()`，消除软件缩放的 ~1 s 缓冲延迟，淡出与游戏音量设置即时同步。
+2. **D3D9 / GDI 淡出叠加层与尾帧重绘（`video_out.h` / `video_out.cpp`、`player.cpp`）**：
+   * `SmfVideoOut` 在视频画面上方叠加全客户区 `D3DRS_ALPHABLENDENABLE` 半透明纯色矩形（GDI 回退同样支持逐像素混合）；
+   * 若视频流在 3000 ms 淡出过程中到达尾帧（如 259 s 开始淡出、261 s 到达最后一帧、262 s 淡出完成），
+     `presenterLoop()` 自动通过 `presentLastFrame()` 以 ~60 fps 重绘最后一帧直至 `alpha >= 0.999`。
+3. **双层防闪烁机制（`video_out.cpp`、`mci.cpp`）**：
+   * **淡出前防闪烁**：引擎 `C_mov::close()` 会先调用 `ShowWindow(movie_hwnd, SW_HIDE)` 再发送 `close SiglusMCIMovie wait`。
+     已子类化的 `movieWndProc` 在淡出启用期间拦截 `WM_WINDOWPOSCHANGING` 并移除 `SWP_HIDEWINDOW`，避免窗口提前隐藏闪黑。
+   * **淡出后防闪烁（1.5.8）**：播放期间主窗口跳过 D3D9 渲染，其前台缓冲仍残留播视频前的旧 CG（如 `eviw_0903`）。
+     在 `fadeOut()` 完成并提交 100% 纯色帧后、释放视频 D3D9 设备与关闭 `movie_hwnd` 之前，在父窗口最顶层创建短暂的同色实心子窗口
+     `SmfPostFadeCoverWnd`（`WS_DISABLED` + `HTTRANSPARENT`，不抢焦点、不拦截输入）并同步重绘，保持 **180 ms**
+     等待引擎执行完剧本中的 `@force_fade(bg_kuro, -1)` 并将纯黑刷新到主窗口 D3D9 前台缓冲后再自动销毁。
+4. **严格前缀规则（1.5.9，`mci.cpp`）**：
+   * 仅对**文件名以 `cn_ef_` 开头**（不区分大小写）的视频启用 3000 ms 淡出与过渡遮罩：
+     * `cn_ef_sr_yi*` 和 `cn_ef_iw_letter*`：淡出至白色 `RGB(255, 255, 255)`（对应由依线，岩泽信件 `@force_fade(bg_siro, 7)`）；
+     * 其余 `cn_ef_*`（如 `cn_ef_sr_iw00`、`cn_ef_sr_mt00`）：淡出至黑色 `RGB(0, 0, 0)`（对应岩泽/松下线 `@force_fade(bg_kuro, 7)`）。
+   * 不满足 `cn_ef_` 前缀的视频（如 `OP00` 等）完全不启用淡出与遮罩，保持原有瞬间关闭逻辑。
+   * `close` 期间释放 `m_mtx` 后执行 `fadeOut()` 并泵送窗口消息，同时过滤淡出期间误触的键鼠事件以免跳过后续黑屏余韵；若检测到窗口关闭/退出则立即中止淡出。
+
+### 14.5 配合剧本接入方式（以 `04_岩沢ルート.ss` 为例）
+
+在剧本中以非阻塞 `mov.play("cn_ef_sr_iw00")` 替代原 OMV 宏，沿用原本的 `timewait_key(259000)` / `@timewait(259000)`
+控制时长与二周目跳过，在定时到达或玩家跳过时调用 `mov.stop` 触发 3000 ms 音画同步淡出，紧接同帧执行
+`@force_fade(bg_kuro, -1)` 切换底层黑屏并调用 `bgmtable.set_listen_by_name(Hajimari, 1)` 解锁音乐鉴赏。
+
+### 14.6 验证结果
+
+* **桌面端游戏实测（054 号存档，`SiglusEngine_CHS_RECOMPILE.exe`）**：`eviw_0903` 1.5 s 余韵后无缝切入
+  `cn_ef_sr_iw00.mp4` 首帧；2560×1440 窗口 D3D9 渲染流畅、色彩准确、无卡顿崩溃；中途跳过与自然播完均平滑执行
+  3000 ms 音画同步黑色淡出，结尾过渡至 `bg_kuro` 零闪烁。
+* **`FakeMovieHost.exe` 自动化验证**：
+  * 2 s 音频 + 4 s 视频（`yuv444p` H.264/AAC）：2 s 音频耗尽无缝切 QPC 墙钟，4 s 正常进入 `EndOfStream` 返回 `stopped`；
+  * `cn_ef_sr_iw00.mp4` 命中前缀触发 3000 ms 淡出，`test_ef_sr_shortaudio.mp4` 与 `OP00_SuperKaguya.mkv` 不命中前缀瞬间关闭，均 `ExitCode=0`。

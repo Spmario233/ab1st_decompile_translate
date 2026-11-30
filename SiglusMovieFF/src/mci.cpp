@@ -116,6 +116,7 @@ SmfMci::Track* SmfMci::find(const std::wstring& alias) {
 }
 
 void SmfMci::shutdown() {
+    SmfVideoOut::dismissPostFadeCover();
     std::lock_guard<std::mutex> lk(m_mtx);
     for (Track* t : m_tracks) closeTrack(t);
     m_tracks.clear();
@@ -135,6 +136,7 @@ SmfMci::Track* SmfMci::open(const std::wstring& path, const std::wstring& type,
     // If a track with this alias already exists, close it first (MCI semantics:
     // opening an existing alias is an error, but being forgiving here is safer
     // for a game that reopens the same movie).
+    SmfVideoOut::dismissPostFadeCover();
     if (Track* old = find(alias)) {
         m_tracks.erase(std::remove(m_tracks.begin(), m_tracks.end(), old), m_tracks.end());
         closeTrack(old);
@@ -186,6 +188,27 @@ SmfMci::Track* SmfMci::open(const std::wstring& path, const std::wstring& type,
     t->video = new SmfVideoOut();
     t->player->setVideoOut(t->video);
     t->opened = true;
+
+    // Staff-roll movies whose filename starts with "cn_ef_sr_" (originally OMV +
+    // @force_fade(bg_kuro/bg_siro, 7) = 3000 ms) fade out smoothly on MCI close
+    // instead of hard-cutting to the underlying scene.
+    {
+        std::wstring low = toLower(path);
+        size_t slash = low.find_last_of(L"\\/");
+        std::wstring fname = (slash != std::wstring::npos) ? low.substr(slash + 1) : low;
+        if (fname.rfind(L"cn_ef_", 0) == 0) {
+            t->fadeOutMs = 3000;
+            if (fname.rfind(L"cn_ef_sr_yi", 0) == 0 || fname.rfind(L"cn_ef_iw_letter", 0) == 0) {
+                t->fadeR = 255; t->fadeG = 255; t->fadeB = 255;   // Yui route/Iwasawa letter, fades to white
+            } else {
+                t->fadeR = 0; t->fadeG = 0; t->fadeB = 0;         // Iwasawa/Matsushita fade to black
+            }
+            SMF_INFO("track fade-out enabled: %d ms rgb(%u,%u,%u) for '%ls'",
+                     t->fadeOutMs, (unsigned)t->fadeR, (unsigned)t->fadeG, (unsigned)t->fadeB,
+                     fname.c_str());
+        }
+    }
+
     m_tracks.push_back(t);
 
     SMF_INFO("open ok: '%ls' type=%ls (device %d) alias=%ls  %dx%d %.3f fps %lld ms",
@@ -229,7 +252,7 @@ MCIERROR SmfMci::sendString(const wchar_t* command, wchar_t* ret, UINT retLen, H
     const std::wstring verb = toLower(tok[0].text);
     SMF_DBG("mci: %ls", cmd.c_str());
 
-    std::lock_guard<std::mutex> lk(m_mtx);
+    std::unique_lock<std::mutex> lk(m_mtx);
 
     // ---------------------------------------------------------------- open ---
     if (verb == L"open") {
@@ -270,6 +293,7 @@ MCIERROR SmfMci::sendString(const wchar_t* command, wchar_t* ret, UINT retLen, H
             HWND hwnd = (HWND)(uintptr_t)parseInt(tok[3].text);
             if (!IsWindow(hwnd)) { SMF_ERR("window: bad hwnd %p", (void*)hwnd); return MCIERR_INVALID_DEVICE_ID; }
             if (!t->player->attachVideo(hwnd, 0, 0, 0, 0)) { SMF_ERR("window: attachVideo failed"); return MCIERR_NO_WINDOW; }
+            if (t->fadeOutMs > 0 && t->video) t->video->setDeferHide(true);
             return 0;
         }
         if (hasWord(tok, L"state")) return 0;      // we are always "show"n
@@ -316,6 +340,7 @@ MCIERROR SmfMci::sendString(const wchar_t* command, wchar_t* ret, UINT retLen, H
         const std::wstring* from = valueAfter(tok, L"from");
         if (from) t->player->seekMs((int64_t)parseInt(*from));
         t->ended = false;
+        if (t->fadeOutMs > 0 && t->video) t->video->setDeferHide(true);
         t->player->play();
         return 0;
     }
@@ -412,6 +437,20 @@ MCIERROR SmfMci::sendString(const wchar_t* command, wchar_t* ret, UINT retLen, H
     // --------------------------------------------------------------- close ---
     if (verb == L"close") {
         m_tracks.erase(std::remove(m_tracks.begin(), m_tracks.end(), t), m_tracks.end());
+        // Unlock before fade-out so pumping Win32 messages inside fadeOut()
+        // cannot deadlock on a re-entrant MCI call.
+        lk.unlock();
+        if (t->fadeOutMs > 0 && t->player && !t->ended) {
+            HWND movieHwnd = t->player->videoWindow();
+            bool faded = t->player->fadeOut(t->fadeOutMs, t->fadeR, t->fadeG, t->fadeB);
+            if (faded && movieHwnd) {
+                // Keep the parent window covered with solid fade color until
+                // SiglusEngine executes @force_fade(bg_kuro/bg_siro, -1) and
+                // presents the new black/white frame on the main D3D9 device.
+                SmfVideoOut::showPostFadeCover(movieHwnd, t->fadeR, t->fadeG, t->fadeB, 180);
+            }
+        }
+        if (t->video) t->video->setDeferHide(false);
         closeTrack(t);
         SMF_INFO("close alias '%ls'", alias.c_str());
         return 0;

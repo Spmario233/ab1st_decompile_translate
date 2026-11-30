@@ -35,6 +35,8 @@ private:
         int          deviceParam = 0;      // from the "type <t>" clause
         bool         opened = false;
         bool         ended = false;        // playback ran to the end
+        int          fadeOutMs = 0;        // >0: smooth video+audio fade-out on close
+        uint8_t      fadeR = 0, fadeG = 0, fadeB = 0;
     };
 
     Track* find(const std::wstring& alias);

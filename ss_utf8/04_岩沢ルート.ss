@@ -5155,11 +5155,41 @@ close
 "打开之后，才发现它大的惊人。"R //広げると、驚くほど大きかった。R
 "信的内容是这样的。"R //手紙にはこうあった。R
 
-//傻逼Siglus，老版本的连续单帧卡死，新版本的连续单帧跳帧，必须每帧关键帧
+//去你妈的OMV，直接改用MP4
 // ---------------------------------------------------------
-//	手紙演出
+//	信件演出
 // ---------------------------------------------------------
 
+bgm.set_volume(175) //调整音量
+
+@sys_com_disable
+@MovieFadeIn = @On
+@fade_all(bg_siro, 5)
+clear
+
+@timewait(1250)
+@bgm_play(M092)
+
+// 非阻塞播放全屏视频（首帧即 eviw_0903，与前置 CG 无缝衔接）
+mov.play("cn_ef_iw_letter00")
+
+if (@岩沢ルートクリアした == @On)	{
+	$_L[0] = timewait_key(126166)
+	if ($_L[0] != 0)	{
+		@MovieFadeIn = @Off
+	}
+}
+else	{
+	@timewait(126166)
+}
+
+mov.stop
+@force_fade(bg_siro, -1)
+
+@MovieFadeIn = @Off
+@sys_com_enable
+
+/* 以下为旧OMV版本
 bgm.set_volume(175)		;;■音量調整
 
 @sys_com_disable
@@ -5193,7 +5223,7 @@ else	{
 
 @MovieFadeIn = @Off
 @sys_com_enable
-
+*/
 
 
 /*
@@ -5263,35 +5293,41 @@ close
 "我失去了雅美的一切。"R //雅美の何もかもを失った。R
 
 // ---------------------------------------------------------
-// スタッフロール開始
+// 制作人员名单开始
 // ---------------------------------------------------------
 @sys_com_disable
 @MovieFadeIn = @On
 @fade_all(eviw_0903, 4)
 clear
 
-@OMV_READY_BGM(cn_ef_sr_iw00, Hajimari, @Off)
-// 余韻
+// 余韵（保持 eviw_0903 1.5s，同时清空残留音效）
+@se_stop
+@bgm_stop
+@pcm_stop
+@pcmch_stop_all
 @timewait(1500)
-@OMV_START_BGM(0, @OBJ_FADE)
+
+// 非阻塞播放全屏视频（首帧即 eviw_0903，与前置 CG 无缝衔接）
+mov.play("cn_ef_sr_iw00")
 
 if (@岩沢ルートクリアした == @On)	{
 	$_L[0] = timewait_key(259000)
 	if ($_L[0] != 0)	{
 		@MovieFadeIn = @Off
-		@bgm_stop(3000)
-		@force_fade(bg_kuro, 7)
-	}
-	else	{
-		@force_fade(bg_kuro, 7)
 	}
 }
 else	{
 	@timewait(259000)
-	@force_fade(bg_kuro, 7)
 }
 
-// 余韻
+// 触发 SiglusMovieFF 3000ms 音画同步黑色淡出（259s~261s 续播尾帧，261s~262s 定格淡至纯黑）
+// 淡出完成后同帧内将底层画面瞬切为 bg_kuro，确保关闭视频窗口时不闪烁旧 CG
+mov.stop
+@force_fade(bg_kuro, -1)
+
+bgmtable.set_listen_by_name(Hajimari, 1)
+
+// 余韵
 @timewaitkey(4000)
 
 @MovieFadeIn = @Off
