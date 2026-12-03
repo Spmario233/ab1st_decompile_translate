@@ -100,3 +100,4 @@
 #define @COWCOW 63
 #define @那首 64
 #define @TRUTH 65
+#define @青云 66

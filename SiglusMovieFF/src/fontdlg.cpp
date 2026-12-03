@@ -347,7 +347,12 @@ bool BuildMetrics(HWND dlg, int dpi, LayoutMetrics& m) {
     m.checkExtra = ScalePx(22, dpi);
     m.btnExtra = ScalePx(24, dpi);
 
-    if (m.statusIdx != (size_t)-1 && IsWindowVisible(g_items[m.statusIdx].hwnd)) {
+    // Check the status bar's own WS_VISIBLE style rather than IsWindowVisible():
+    // SnapshotAndInit runs inside WM_SHOWWINDOW(TRUE) before Windows sets
+    // WS_VISIBLE on the parent dialog, where IsWindowVisible() would return FALSE
+    // and make statusH jump from 0 to ~44px on the next WM_SIZE (e.g. reset click).
+    if (m.statusIdx != (size_t)-1 &&
+        (GetWindowLongW(g_items[m.statusIdx].hwnd, GWL_STYLE) & WS_VISIBLE) != 0) {
         RECT sr = {};
         GetWindowRect(g_items[m.statusIdx].hwnd, &sr);
         m.statusH = std::max(0, (int)(sr.bottom - sr.top));
