@@ -33,7 +33,7 @@
   - `SiglusMovieFF`: 基于 C++ 构建的外部DLL运行库的源代码，对原版EXE的内部函数实现修改。用于实现游戏完整性检查、字体修复、视频解码等功能。
 - 构建脚本
   - 所有的生成文件将会按照原游戏预期的结构被输出到 `binary` 文件夹，方便一次性复制到完整游戏的文件夹内进行调试。
-  - `compile_exe.bat`: 调用 `SiglusEngine` 文件夹下的 Python 脚本，将翻译后的明文字符串注入到 `SiglusEngine.exe` 内。
+  - `compile_exe.bat`: 调用 `SiglusEngine` 文件夹下的 Python 脚本，将翻译后的明文字符串注入到 `binary\1st_beat\SiglusEngine_CHS_RECOMPILE.exe` 内；随后调用 `SiglusMovieFF\build.bat` 编译 `SiglusMovieFF.dll`，并将生成的 DLL 复制到 `binary\1st_beat\SiglusMovieFF.dll`。
   - `compile_launcher.bat`: 编译 `GameLauncher` 启动器。
   - `compile_scene.bat`: 将 `ss_utf8` 编译为 `Scene.pck`，并调用 `comment_check.py` 检查游戏内是否有格式不当的注释和标点，且调用 `lrc_to_csv.py` 和 `siglus-ssu` ，将原始的lrc歌词文件编译为dbs格式的游戏内数据库。
 - 其他 

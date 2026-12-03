@@ -172,10 +172,12 @@ class MusicPlayer:
 
         self.playlist = load_music_playlist(self.base_dir)
         self.lyrics = []
+        self.has_lrc_file = False
         self.current_index = -1
         self.playing = False
         self.paused = False
         self.order = ORDER_SEQUENTIAL
+        self.volume = 1.0
 
         # 以下三个变量用于在 pygame 上维护一个较准确的播放进度。
         self._length_ms = 0
@@ -194,11 +196,13 @@ class MusicPlayer:
                 pygame.mixer.pre_init(44100, -16, 2, 4096)
                 pygame.mixer.init()
                 self.audio_ready = True
+                self._apply_volume()
                 self.status_label.config(text=f"已加载 {len(self.playlist)} 首歌曲")
             except Exception:
                 try:
                     pygame.mixer.init()
                     self.audio_ready = True
+                    self._apply_volume()
                     self.status_label.config(text=f"已加载 {len(self.playlist)} 首歌曲")
                 except Exception as e:
                     self.audio_ready = False
@@ -351,7 +355,7 @@ class MusicPlayer:
         )
         self.total_time_label.pack(side=tk.LEFT)
 
-        # 播放顺序选择。
+        # 播放顺序选择与音量控制。
         order_frame = tk.Frame(right, bg=right.cget("bg"))
         order_frame.pack(fill=tk.X, pady=(margin, 0))
 
@@ -372,6 +376,39 @@ class MusicPlayer:
         self.order_combo.pack(side=tk.LEFT, padx=4)
         self.order_combo.bind("<<ComboboxSelected>>", self._on_order_change)
 
+        volume_frame = tk.Frame(order_frame, bg=order_frame.cget("bg"))
+        volume_frame.pack(side=tk.RIGHT)
+
+        tk.Label(
+            volume_frame,
+            text="音量：",
+            bg=volume_frame.cget("bg"),
+        ).pack(side=tk.LEFT)
+
+        self.volume_var = tk.IntVar(value=round(self.volume * 100))
+        self.volume_scale = tk.Scale(
+            volume_frame,
+            from_=0,
+            to=100,
+            orient=tk.HORIZONTAL,
+            showvalue=0,
+            length=round(92 * self.scale),
+            variable=self.volume_var,
+            command=self._on_volume_change,
+            bg=volume_frame.cget("bg"),
+            highlightthickness=0,
+            bd=1,
+        )
+        self.volume_scale.pack(side=tk.LEFT, padx=4)
+
+        self.volume_value_label = tk.Label(
+            volume_frame,
+            text=f"{self.volume_var.get()}%",
+            width=6,
+            bg=volume_frame.cget("bg"),
+        )
+        self.volume_value_label.pack(side=tk.LEFT)
+
         self.status_label = tk.Label(
             right,
             text="",
@@ -384,7 +421,7 @@ class MusicPlayer:
         # 歌词显示：与状态栏相同格式的文本区域，位于 status_label 下方。
         self.lyrics_label = tk.Label(
             right,
-            text="暂无歌词",
+            text="",
             bg=right.cget("bg"),
             anchor="nw",
             justify="left",
@@ -400,6 +437,24 @@ class MusicPlayer:
     def _on_order_change(self, event=None):
         self.order = self.order_var.get()
         #self.status_label.config(text=f"播放顺序：{self.order}")
+
+    def _apply_volume(self):
+        if not self.audio_ready:
+            return
+        try:
+            pygame.mixer.music.set_volume(self.volume)
+        except Exception:
+            pass
+
+    def _on_volume_change(self, value):
+        try:
+            percent = max(0, min(100, round(float(value))))
+        except (TypeError, ValueError):
+            return
+        self.volume = percent / 100.0
+        if hasattr(self, "volume_value_label"):
+            self.volume_value_label.config(text=f"{percent}%")
+        self._apply_volume()
 
     def _current_track_name(self):
         if self.current_index < 0 or self.current_index >= len(self.playlist):
@@ -435,18 +490,29 @@ class MusicPlayer:
     def _load_lyrics(self):
         if self.current_index < 0:
             self.lyrics = []
-            self.lyrics_label.config(text="暂无歌词")
+            self.has_lrc_file = False
+            self.lyrics_label.config(text="")
             return
 
-        self.lyrics = load_lrc_lyrics(self.playlist[self.current_index])
-        if self.lyrics:
-            self.lyrics_label.config(text="")
+        mp3_path = self.playlist[self.current_index]
+        self.has_lrc_file = Path(mp3_path).with_suffix(".lrc").is_file()
+        self.lyrics = load_lrc_lyrics(mp3_path) if self.has_lrc_file else []
+        if not self.has_lrc_file:
+            self.lyrics_label.config(text="（纯音乐，无歌词）")
         else:
-            self.lyrics_label.config(text="暂无歌词")
+            self.lyrics_label.config(text="")
 
     def _update_lyrics(self, position_ms):
+        if self.current_index < 0:
+            self.lyrics_label.config(text="")
+            return
+
+        if not self.has_lrc_file:
+            self.lyrics_label.config(text="（纯音乐，无歌词）")
+            return
+
         if not self.lyrics:
-            self.lyrics_label.config(text="暂无歌词")
+            self.lyrics_label.config(text="")
             return
 
         lines = get_lyrics_at_position(self.lyrics, position_ms)
@@ -503,6 +569,7 @@ class MusicPlayer:
         self.playing = True
         self.paused = False
         try:
+            self._apply_volume()
             if self._base_pos_ms <= 0:
                 pygame.mixer.music.play()
             else:
