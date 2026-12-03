@@ -475,7 +475,7 @@ A/B 也都正常。
 
 ## 15. 字体设置窗口高 DPI 完整修复与重复字体去重
 
-在 1.4.0 初版（第 12 节）的基础上，结合对 `SiglusEngine_CHS_RECOMPILE.exe` 中 `cfg_wnd_solo_font`（`C_cfg_wnd_base` / `C_cfg_wnd_func_font`）与 `C_window_base::window_proc` 的静态分析，在 `fontdlg.cpp` 中彻底解决了高 DPI 下的剩余四个问题：
+在 1.4.0 初版（第 12 节）的基础上，结合对 `SiglusEngine_CHS_RECOMPILE.exe` 中 `cfg_wnd_solo_font`（`C_cfg_wnd_base` / `C_cfg_wnd_func_font`）与 `C_window_base::window_proc` 的静态分析，在 `fontdlg.cpp` 中彻底解决了高 DPI 下的剩余五个问题：
 
 ### 15.1 新存档默认窗口尺寸缩放与最小尺寸保护
 
@@ -508,3 +508,8 @@ A/B 也都正常。
   * 在 `SmfFontDialogInit()` 中增加宿主 IAT Hook `gdi32.dll!EnumFontFamiliesExW`（`Smf_EnumFontFamiliesExW` + `Smf_FontEnumDedupProc`）；
   * 在全字体枚举（`lpLogfont->lfFaceName` 为空）时，按 `(小写字体名, lfCharSet, 是否 TrueType)` 对回调条目去重，直接跳过重复回调；
   * 从枚举源头去重后，引擎内部字体向量与 `ListBox` 索引保持严格一致，点击选择与切换「显示非等宽字体」均不受影响。
+
+### 15.5 修复首次打开与点击「恢复初始设置」后布局跳变
+
+* **根因**：`SnapshotAndInit()` 在 `WM_SHOWWINDOW(TRUE)` 中同步执行，此时 Windows 尚未给父对话框设置 `WS_VISIBLE`。`BuildMetrics()` 原先调用 `IsWindowVisible(statusHwnd)` 检测底部状态栏（`msctls_statusbar32`）高度，由于 `IsWindowVisible` 会连同父窗口链一起检查，首次排版时返回 `FALSE` 导致状态栏高度被算作 `0`；当用户点击「恢复初始设置」（引擎 `0x0053DA00` → `0x0053DAF0` 主动向对话框发送 `WM_SIZE`）或拖拽窗口后，对话框已可见，`IsWindowVisible` 转为 `TRUE`，状态栏高度突然从 `0` 变为真实高度（200% DPI 下约 `44px`），导致下方按钮上移、列表框变矮。
+* **修复**：`BuildMetrics()` 改为检查状态栏自身的样式位 `(GetWindowLongW(hwnd, GWL_STYLE) & WS_VISIBLE) != 0`，确保首次显示、点击「恢复初始设置」及拖拽缩放三次计算的状态栏高度完全一致。
