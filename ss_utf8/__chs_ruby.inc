@@ -18,6 +18,7 @@
 #define @ruby宝永四年 ruby("公元1707年") "宝永四年" ruby
 #define @ruby我_boku ruby("boku") "我" ruby
 #define @ruby凯瑟琳 ruby("凯瑟琳") "花纱铃" ruby
+#define	@ruby自由_CN ruby("歌唱") 自由 ruby
 
 //代码部分
 #macro @注(@index)
