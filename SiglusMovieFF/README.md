@@ -513,3 +513,21 @@ A/B 也都正常。
 
 * **根因**：`SnapshotAndInit()` 在 `WM_SHOWWINDOW(TRUE)` 中同步执行，此时 Windows 尚未给父对话框设置 `WS_VISIBLE`。`BuildMetrics()` 原先调用 `IsWindowVisible(statusHwnd)` 检测底部状态栏（`msctls_statusbar32`）高度，由于 `IsWindowVisible` 会连同父窗口链一起检查，首次排版时返回 `FALSE` 导致状态栏高度被算作 `0`；当用户点击「恢复初始设置」（引擎 `0x0053DA00` → `0x0053DAF0` 主动向对话框发送 `WM_SIZE`）或拖拽窗口后，对话框已可见，`IsWindowVisible` 转为 `TRUE`，状态栏高度突然从 `0` 变为真实高度（200% DPI 下约 `44px`），导致下方按钮上移、列表框变矮。
 * **修复**：`BuildMetrics()` 改为检查状态栏自身的样式位 `(GetWindowLongW(hwnd, GWL_STYLE) & WS_VISIBLE) != 0`，确保首次显示、点击「恢复初始设置」及拖拽缩放三次计算的状态栏高度完全一致。
+
+## 16. 全角字宽表修复覆盖存档选择界面及全部调用点（1.6.0）
+
+### 16.1 根因
+
+引擎全局仅有一张 64KB 字符宽度表（VA `0x00ad1950`，由 `WidthGetter` RVA `0x163140` 首次调用时通过 `wctomb_s` 按系统 ANSI 代码页构建），全程序共有 **15 处调用点**，除游戏正文主排版循环（`0x1ee69a`）外，还包括：
+
+* 存档/读档界面预览文本与备注渲染所使用的 `C_elm_object::create_string`（`0x204974`、`0x204a6d`、`0x204aca`）；
+* 脚本字符串字宽计算与截取（`str.cnt` / `left_len` / `right_len` / `mid_len`，`0x15e28a..0x15e6a7`）；
+* 消息窗口、注音与 GDI `TextOutW` 排版路径（`0x1b88a9`、`0x1c565a`、`0x1ef4fa`、`0x1ef7b4`、`0x1f01c8`、`0x1f1ca1`）。
+
+旧版 `textfix.cpp`（第 13.2 节）只改写了正文排版 `0x1ee69a` 一处调用点，且需等待后台初始化线程 `Sleep(800)` 后才生效。因此从标题画面直接进入存档/读档界面（正文尚未排版）时，`create_string` 直接调用 `0x163140` 建表并拿到未经修正的 CP936 宽度表，导致 `・`（U+30FB）、`♪`（U+266A）等日文全角符号在存档槽预览文字中仍按半角步进、与后续汉字重叠。
+
+### 16.2 修复（`textfix.cpp`）
+
+* 不再单独拦截 `0x1ee69a`，改为直接挂接 `WidthGetter`（RVA `0x163140`）一次性初始化循环末尾的 `call __Init_thread_footer`（RVA `0x1631c4`，通过代码洞 7 字节绝对跳转桥进入 `WidthInitHook`），并校验周边非重定位字节签名与两处重定位表地址一致；
+* 在 64KB 宽度表刚填充完毕、尚未释放 MSVC magic-static 初始化锁时立即执行修正，将表项为 `1` 且在 CP932（Shift-JIS）或 CP936（GBK）下编码为 2 字节的码位提升为 `2`（同时兼容非 CJK / UTF-8 系统代码页），随后调用原 `__Init_thread_footer` 发布宽度表；
+* 无论 15 处调用点中哪一处最先触发建表（包括标题画面直接进入读档/存档界面，或在启动后 800 ms 内触发），都能立即拿到修正后的完整宽度表，且后续全部走引擎原生快路径，无常驻调用开销；`SmfTextFixInit()` 亦保留对动态注入场景（表已提前建好）的兜底修正。

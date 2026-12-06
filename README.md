@@ -33,17 +33,21 @@ Siglus引擎的`Scene.pck`剧本在生成过程中会进行编译，将UTF-8字�
 
 # 相比旧版本汉化，本次汉化有哪些技术层面的改动？
 
-- 本次新版本汉化使用的加密密钥为原光盘版`Scene.pck`的密钥，与旧版本汉化使用的基于ALKA英化组版本的`Scene.pck`文件密钥不同。
+- 本次新版本汉化使用的加密密钥为原光盘版 `Scene.pck` 的密钥，与旧版本汉化使用的基于ALKA英化组版本的 `Scene.pck` 文件密钥不同。
 
-- 本次汉化额外添加了**动态汇率换算**功能。在启动游戏前，玩家可以启动`GameLauncher.exe`。该程序会自动获取当天最新的日元对人民币汇率，并将汇率写入到`1st_beat/dat`文件夹下的`jpyrate.dbs`文件里。游戏在运行时会从数据库中读取该数据，并自动将游戏内的日元换算为人民币。汇率数据的来源为[ExchangeRate.fun API](https://api.exchangerate.fun/)
+- 本次汉化额外添加了**动态汇率换算**功能。在启动游戏前，玩家可以启动 `GameLauncher.exe`。该程序会自动获取当天最新的日元对人民币汇率，并将汇率写入到 `1st_beat/dat` 文件夹下的 `jpyrate.dbs` 文件里。游戏在运行时会从数据库中读取该数据，并自动将游戏内的日元换算为人民币。汇率数据的来源为 [ExchangeRate.fun API](https://api.exchangerate.fun/)。
 
 - 本次汉化额外添加了**右键查看注释**功能。通过替换原有的右键快速菜单，将预渲染好的注释图片插入到游戏内，允许玩家在部分对话内进行右键，以查看当前对话内的注释。（可在游戏设置内关闭）
 
 - 本次汉化额外添加了**插曲歌词显示**功能。当剧情推进到Girls Dead Monster的演唱会时，会在屏幕的左上角显示对应的双语歌词。（可在游戏设置内关闭）
 
-- 本次汉化通过将SiglusEngine.exe升级到**anemoi所使用的版本**，为游戏提供了原生Xbox手柄支持。由于鼠标点击事件的`input.decide.is_up`属性在最新版本的Siglus引擎中已经被废弃，故将其全部等效替代为`input.decide.is_down`的反向布尔值判断。
+- 本次汉化通过将 `SiglusEngine.exe` 升级到**anemoi所使用的版本**，为游戏提供了原生Xbox手柄支持。由于鼠标点击事件的 `input.decide.is_up` 属性在最新版本的Siglus引擎中已经被废弃，故将其全部等效替代为 `input.decide.is_down` 的反向布尔值判断。
 
-- 本次汉化将游戏内播放外部视频文件的方式从默认的`Windows Media Player或MCI`改为了`FFmpeg`，解决了部分设备上的兼容性问题。同时在此基础上，将多个通过OMV格式动态纹理冒充的视频改为`H.264 / yuv444p / aac audio`编码的视频文件（淡入淡出的部分则硬编码在`SiglusMovieFF.dll`里）。
+- 本次汉化修复了原版游戏内存在的标点符号换行问题：现在句尾出现连续2个标点符号时，不会再将换行插入到两个标点符号之间。
+
+- 本次汉化修复了原版游戏内存在的字符大小判断错误问题：现在所有在 CP932(Shift-JIS) 或 CP936(GBK) 下编码为2字节的字符，在游戏内都会被当作全角字符，按照对应的尺寸渲染，而不是按照半角符号的尺寸渲染，导致其和后续制服重叠。
+
+- 本次汉化将游戏内播放外部视频文件的方式从默认的 `Windows Media Player 或 MCI` 改为了 `FFmpeg`，解决了部分设备上的兼容性问题。同时在此基础上，将多个通过OMV格式动态纹理冒充的视频改为 `H.264 / yuv444p / aac audio` 编码的视频文件（淡入淡出的部分则硬编码在 `SiglusMovieFF.dll` 里）。
 
 - 本次汉化调用了Siglus引擎自带，但几乎从未被使用过的**3D渲染功能**，从而解决岩泽线H场景演出中因2D渲染模式不支持浮点数和亚像素过渡导致的像素跳变问题。
 
@@ -51,7 +55,7 @@ Siglus引擎的`Scene.pck`剧本在生成过程中会进行编译，将UTF-8字�
 
 - 所有的人名翻译，均通过将文本映射挂载到Gameexe.ini的方式实现，不对原本的姓名进行改动。
 
-- `Scene.pck`文件、`Gameexe.dat`文件和`savedata`文件夹的位置、分别被重定向到了`Scene.pck.recompile`文件、`Scene.rec.recompile`文件和`savedata_recompile`文件夹。
+- `Scene.pck` 文件、`Gameexe.dat` 文件和`savedata` 文件夹的位置、分别被重定向到了`Scene.pck.recompile` 文件、`Scene.rec.recompile` 文件和 `savedata_recompile` 文件夹。
 
 # 免责声明
 
@@ -76,6 +80,7 @@ Siglus引擎的`Scene.pck`剧本在生成过程中会进行编译，将UTF-8字�
 **歌词翻译参考：**`冷番填坑字幕组`
 
 # 旧版汉化制作人员名单（排名不分先后）
+
 **英化：** `ALKA Translation`
 
 **技术支持：**`Hanavi`、 `able1214`、 `X'moe`、 `ALKA Translation`

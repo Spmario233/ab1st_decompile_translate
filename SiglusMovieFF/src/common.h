@@ -31,7 +31,7 @@ extern "C" {
 #include <libswresample/swresample.h>
 }
 
-#define SMF_VERSION L"1.5.9"
+#define SMF_VERSION L"1.6.0"
 
 // ---------------------------------------------------------------- logging ---
 

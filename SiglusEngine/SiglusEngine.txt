@@ -3453,10 +3453,10 @@ Windows Media Player（默认）
 确定（播放视频）
 #@0x832098|rsrc|id=129|item=1|f=title|cap 84
 前回、ムービーがうまく再生できなかった可能性があります。\n再生方法を変更して下さい。\n※問題ない場合は 『 Windows Media Player 』 にして下さい。
-可以在此设置视频文件的播放方式。
+发生了一些错误，导致视频文件未能成功播放。\n请选择任意一个选项，手动刷新播放方式的设置。
 #@0x832098|rsrc|id=129|item=2|f=title|cap 93
 『 Windows Media Player 』 を利用するには\nWindows Media Player のバージョン９以上が必要です。\n※環境によってうまく動作しない場合があります。
-汉化版已经把游戏内视频的播放实现方式改为FFmpeg，这里你选什么都一样。
+汉化版已经把游戏内视频的播放方式改为FFmpeg，\n无需您调整Windows设置或按照外部解码器。\n但如果选择后仍然无法正常播放视频文件，请向汉化组反馈。
 #@0x832098|rsrc|id=129|item=3|f=title|cap 3
 ＭＣＩ
 MCI

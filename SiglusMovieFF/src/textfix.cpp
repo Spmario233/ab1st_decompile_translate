@@ -12,13 +12,20 @@
 //    never starts a line on its own.
 //
 // 2. Character width of Japanese-only symbols (・ ♪ ...).
-//    The engine builds a 64K "is this glyph half width" table by converting each
-//    code unit to the ANSI code page and storing 2 for a 2-byte result, 1
-//    otherwise.  On a Chinese system (CP936) characters that exist in Shift-JIS
-//    but not in GBK - ・, ♪, 〜, 〟 and so on - fail to convert and end up
-//    half width, so they are drawn squeezed and the line is measured too short.
-//    Fix: after the table is built, promote those entries to full width; the
-//    set is computed with CP932, i.e. exactly the rule the Japanese build used.
+//    The engine builds a 64K "is this glyph half width" table once inside its
+//    getter (RVA 0x163140) by converting each code unit with wctomb_s under the
+//    active ANSI code page and storing 2 for a 2-byte result, 1 otherwise.
+//    On a Chinese system (CP936) characters that exist in Shift-JIS but not in
+//    GBK - ・, ♪, ∀, ㍉ and so on - fail to convert and end up half width, so
+//    they are drawn squeezed and the line is measured too short.  (And on a
+//    non-CJK or UTF-8 system code page, Chinese characters themselves suffer
+//    the same fate.)
+//    Fix: hook the getter's one-time initialization right before it calls
+//    __Init_thread_footer to publish the table, and promote every code unit
+//    that encodes to 2 bytes in CP932 or CP936 from 1 to 2.  Hooking the
+//    getter's own init covers all 15 callers (main dialogue, save/load screen
+//    C_elm_object::create_string, str.left_len/cnt, backlog, TextOutW, etc.)
+//    regardless of call order and adds zero steady-state overhead.
 #include "common.h"
 #include "textfix.h"
 
@@ -29,13 +36,17 @@ namespace {
 
 // RVAs inside SiglusEngine.  Every patch is guarded by a byte signature so a
 // different engine build is left alone.
-const uintptr_t kRvaLimitA   = 0x1ee6fd;  // mov eax,[esi+0x18] / add eax,edx
-const uintptr_t kRvaLimitB   = 0x1ee720;  // mov [ebp-0x444],eax
-const uintptr_t kRvaBreak    = 0x1ee744;  // "start a new line"
-const uintptr_t kRvaContinue = 0x1ee781;  // "keep the glyph on this line"
-const uintptr_t kRvaKinsoku  = 0x1ee73b;  // call <is-kinsoku character>
-const uintptr_t kRvaWidthCall = 0x1ee69a;  // call <width table getter>
-const uintptr_t kRvaWidthGetter = 0x163140;
+const uintptr_t kRvaLimitA          = 0x1ee6fd;  // mov eax,[esi+0x18] / add eax,edx
+const uintptr_t kRvaLimitB          = 0x1ee720;  // mov [ebp-0x444],eax
+const uintptr_t kRvaBreak           = 0x1ee744;  // "start a new line"
+const uintptr_t kRvaContinue        = 0x1ee781;  // "keep the glyph on this line"
+const uintptr_t kRvaKinsoku         = 0x1ee73b;  // call <is-kinsoku character>
+
+// Inside the 64K width-table getter (RVA 0x163140):
+const uintptr_t kRvaWidthTableMov   = 0x163168;  // mov eax, <width_table>
+const uintptr_t kRvaWidthTableStore = 0x1631af;  // mov [esi+<width_table>], al
+const uintptr_t kRvaWidthLoopEnd    = 0x1631b5;  // inc esi; cmp esi,0x10000; jl; pop esi; push <guard>
+const uintptr_t kRvaWidthFooterCall = 0x1631c4;  // call __Init_thread_footer; add esp,4; jmp
 
 const int32_t kNewXSlot = -0x444;  // [ebp-0x444]: pen position after this glyph
 
@@ -48,20 +59,23 @@ const uint16_t kClosing[] = {
     0x0029, 0x005D, 0x007D, 0x003E, 0x0022, 0x0027,          // ) ] } > " '
 };
 
-using WidthTableFn = void* (__cdecl*)();
+using InitThreadFooterFn = void (__cdecl*)(void*);
 
 uintptr_t g_exeBase = 0;
 BYTE* g_cave = nullptr;      // next free byte in the cave
 BYTE* g_caveBase = nullptr;  // start of the cave
 
-WidthTableFn g_getWidthTable = nullptr;
-std::vector<uint16_t> g_promote;
-std::atomic<bool> g_ready{false};
-volatile LONG g_applied = 0;
+InitThreadFooterFn g_initThreadFooter = nullptr;
+unsigned char* g_widthTable = nullptr;
+int32_t* g_widthGuard = nullptr;
+std::atomic<bool> g_logReady{false};
+std::atomic<int> g_promotedCount{0};
+volatile LONG g_applied = 0;  // 0=not yet, 1=in progress, 2=done
+volatile LONG g_logged = 0;
 
 bool g_patchedA = false;
 bool g_patchedB = false;
-bool g_patchedCall = false;
+bool g_patchedWidth = false;
 
 bool verifyBytes(uintptr_t address, const unsigned char* expect, size_t len) {
     return memcmp((const void*)address, expect, len) == 0;
@@ -148,28 +162,67 @@ BYTE* buildLimitThunk(bool storeNewX) {
     return start;
 }
 
-// Called on the UI thread the first time the engine asks for the width table.
-void* __cdecl WidthThunk() {
-    void* table = g_getWidthTable ? g_getWidthTable() : nullptr;
-    if (table && g_ready.load(std::memory_order_acquire) &&
-        InterlockedCompareExchange(&g_applied, 1, 0) == 0) {
-        unsigned char* bytes = (unsigned char*)table;
-        int changed = 0;
-        for (uint16_t cp : g_promote) {
-            if (bytes[cp] == 1) {
-                bytes[cp] = 2;
-                ++changed;
-            }
-        }
+void logPromotionIfReady() {
+    if (g_logReady.load(std::memory_order_acquire) &&
+        InterlockedCompareExchange(&g_applied, 2, 2) == 2 &&
+        InterlockedCompareExchange(&g_logged, 1, 0) == 0) {
         SMF_INFO("textfix: width table %p, %d glyph(s) promoted to full width",
-                 table, changed);
+                 (void*)g_widthTable,
+                 g_promotedCount.load(std::memory_order_relaxed));
     }
-    return table;
+}
+
+void applyWidthTablePromotion(unsigned char* bytes) {
+    if (!bytes) return;
+    if (InterlockedCompareExchange(&g_applied, 1, 0) != 0) return;
+
+    // Characters encoded as 2 bytes in CP932 (Shift-JIS) or CP936 (GBK) are
+    // full width.  Querying both code pages directly fixes Japanese-only
+    // fullwidth symbols on Chinese systems (・, ♪, ∀, ㍉, ...) and also keeps
+    // Chinese/Japanese fullwidth characters intact on non-CJK / UTF-8 locales.
+    int changed = 0;
+    for (unsigned cp = 0x80; cp < 0x10000; ++cp) {
+        if (cp >= 0xD800 && cp <= 0xDFFF) continue;
+        if (bytes[cp] != 1) continue;
+        const wchar_t ch = (wchar_t)cp;
+        char mb[8] = {};
+        if (WideCharToMultiByte(932, 0, &ch, 1, mb, (int)sizeof(mb),
+                                nullptr, nullptr) == 2 ||
+            WideCharToMultiByte(936, 0, &ch, 1, mb, (int)sizeof(mb),
+                                nullptr, nullptr) == 2) {
+            bytes[cp] = 2;
+            ++changed;
+        }
+    }
+    g_promotedCount.store(changed, std::memory_order_relaxed);
+    InterlockedExchange(&g_applied, 2);
+    logPromotionIfReady();
+}
+
+// Intercepts __Init_thread_footer(guard) inside the width-table getter
+// (RVA 0x163140), immediately after the 64K table build loop finishes and
+// while the engine's magic-static initialization lock is still held.
+void __cdecl WidthInitHook(void* guard) {
+    applyWidthTablePromotion(g_widthTable);
+    if (g_initThreadFooter) {
+        g_initThreadFooter(guard);
+    }
 }
 
 bool rel32Fits(const void* from, const void* to) {
     const intptr_t d = (const BYTE*)to - ((const BYTE*)from + 5);
     return d > -0x70000000LL && d < 0x70000000LL;
+}
+
+BYTE* buildAbsoluteJumpBridge(const void* target) {
+    BYTE* start = g_cave;
+    BYTE* p = g_cave;
+    const uintptr_t addr = (uintptr_t)target;
+    *p++ = 0xB8;                  // mov eax, imm32
+    memcpy(p, &addr, 4); p += 4;
+    *p++ = 0xFF; *p++ = 0xE0;     // jmp eax
+    g_cave = p;
+    return start;
 }
 
 }  // namespace
@@ -179,8 +232,8 @@ void SmfTextFixPatch() {
     if (!host) return;
     g_exeBase = (uintptr_t)host;
 
-    // Code cave for the two limit checks.  Kept near the executable so the
-    // 32-bit relative jumps are guaranteed to reach.
+    // Code cave for the two limit checks and the width-table init bridge.
+    // Kept near the executable so 32-bit relative jumps are guaranteed to reach.
     void* cave = VirtualAlloc((void*)0x10000000, 4096, MEM_COMMIT | MEM_RESERVE,
                               PAGE_EXECUTE_READWRITE);
     if (!cave) {
@@ -223,48 +276,86 @@ void SmfTextFixPatch() {
             }
         }
     }
-    FlushInstructionCache(GetCurrentProcess(), g_caveBase, 1024);
 
-    // Width table: route the getter through our thunk so the freshly built
-    // table can be corrected once.
-    g_getWidthTable = (WidthTableFn)(g_exeBase + kRvaWidthGetter);
+    // Width table: hook __Init_thread_footer inside the getter (RVA 0x163140)
+    // so the 64K table is corrected once before being published to any caller
+    // (main dialogue, save/load screen create_string, str.left_len, etc.).
     {
-        const uintptr_t callSite = g_exeBase + kRvaWidthCall;
-        static const unsigned char kGuardCall[5] = {0xE8, 0xA1, 0x4A, 0xF7, 0xFF};
-        if (verifyBytes(callSite, kGuardCall, 5)) {
-            unsigned char repl[5];
-            repl[0] = 0xE8;
-            const intptr_t rel = (intptr_t)((uintptr_t)&WidthThunk - (callSite + 5));
-            memcpy(repl + 1, &rel, 4);
-            g_patchedCall = writeBytes(callSite, repl, 5);
+        static const unsigned char kGuardMov[1] = {0xB8};
+        static const unsigned char kGuardStore[2] = {0x88, 0x86};
+        static const unsigned char kGuardLoopEnd[11] = {
+            0x46,                                // inc esi
+            0x81, 0xFE, 0x00, 0x00, 0x01, 0x00,  // cmp esi, 0x10000
+            0x7C, 0xD5,                          // jl  -0x2b
+            0x5E,                                // pop esi
+            0x68,                                // push <guard>
+        };
+        static const unsigned char kGuardFooter[10] = {
+            0xE8, 0xD8, 0xC6, 0x1F, 0x00,        // call __Init_thread_footer
+            0x83, 0xC4, 0x04,                    // add esp, 4
+            0xEB, 0x97,                          // jmp return_table
+        };
+
+        const uintptr_t movSite = g_exeBase + kRvaWidthTableMov;
+        const uintptr_t storeSite = g_exeBase + kRvaWidthTableStore;
+        const uintptr_t loopEndSite = g_exeBase + kRvaWidthLoopEnd;
+        const uintptr_t footerSite = g_exeBase + kRvaWidthFooterCall;
+
+        if (verifyBytes(movSite, kGuardMov, sizeof(kGuardMov)) &&
+            verifyBytes(storeSite, kGuardStore, sizeof(kGuardStore)) &&
+            verifyBytes(loopEndSite, kGuardLoopEnd, sizeof(kGuardLoopEnd)) &&
+            verifyBytes(footerSite, kGuardFooter, sizeof(kGuardFooter))) {
+            unsigned char* tableA = nullptr;
+            unsigned char* tableB = nullptr;
+            int32_t* guardPtr = nullptr;
+            int32_t origRel = 0;
+            memcpy(&tableA, (const void*)(movSite + 1), 4);
+            memcpy(&tableB, (const void*)(storeSite + 2), 4);
+            memcpy(&guardPtr, (const void*)(loopEndSite + 11), 4);
+            memcpy(&origRel, (const void*)(footerSite + 1), 4);
+
+            if (tableA && tableA == tableB) {
+                g_widthTable = tableA;
+                g_widthGuard = guardPtr;
+                g_initThreadFooter = (InitThreadFooterFn)(footerSite + 5 + origRel);
+
+                BYTE* bridge = buildAbsoluteJumpBridge((const void*)&WidthInitHook);
+                if (rel32Fits((const void*)footerSite, bridge)) {
+                    unsigned char repl[5] = {0xE8, 0, 0, 0, 0};
+                    const intptr_t rel = (intptr_t)bridge - (intptr_t)(footerSite + 5);
+                    memcpy(repl + 1, &rel, 4);
+                    g_patchedWidth = writeBytes(footerSite, repl, 5);
+                }
+            }
         }
     }
+
+    FlushInstructionCache(GetCurrentProcess(), g_caveBase, 1024);
 }
 
 void SmfTextFixInit() {
-    // Characters that Shift-JIS encodes with two bytes are full width in the
-    // Japanese build.  CP932 is queried directly so the result does not depend
-    // on the current system code page.
-    std::vector<uint16_t> promote;
-    promote.reserve(8192);
-    for (unsigned cp = 0x80; cp < 0x10000; ++cp) {
-        if (cp >= 0xD800 && cp <= 0xDFFF) continue;
-        const wchar_t ch = (wchar_t)cp;
-        char mb[8] = {};
-        const int n = WideCharToMultiByte(932, 0, &ch, 1, mb, (int)sizeof(mb),
-                                          nullptr, nullptr);
-        if (n == 2) promote.push_back((uint16_t)cp);
-    }
-    g_promote.swap(promote);
-    g_ready.store(true, std::memory_order_release);
+    g_logReady.store(true, std::memory_order_release);
 
-    SMF_INFO("textfix: wrap limit A=%d B=%d, width hook=%d, %d candidates",
-             g_patchedA ? 1 : 0, g_patchedB ? 1 : 0, g_patchedCall ? 1 : 0,
-             (int)g_promote.size());
+    SMF_INFO("textfix: wrap limit A=%d B=%d, width init hook=%d (table=%p)",
+             g_patchedA ? 1 : 0, g_patchedB ? 1 : 0, g_patchedWidth ? 1 : 0,
+             (void*)g_widthTable);
     if (!g_patchedA && !g_patchedB) {
         SMF_WARN("textfix: line-break patch sites not found (engine build changed?)");
     }
-    if (!g_patchedCall) {
-        SMF_WARN("textfix: width table call site not found (engine build changed?)");
+    if (!g_patchedWidth) {
+        SMF_WARN("textfix: width table init site not found (engine build changed?)");
     }
+
+    // Fallback when the DLL is injected after the width table was already built
+    // (MSVC magic-static epoch becomes < 0 and != -1 once __Init_thread_footer
+    // has run).
+    if (g_patchedWidth && g_widthTable && g_widthGuard &&
+        InterlockedCompareExchange(&g_applied, 0, 0) == 0) {
+        const int32_t guardVal = *g_widthGuard;
+        if (guardVal < 0 && guardVal != -1) {
+            applyWidthTablePromotion(g_widthTable);
+        }
+    }
+
+    logPromotionIfReady();
 }
