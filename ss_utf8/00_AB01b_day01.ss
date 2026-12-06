@@ -5456,7 +5456,7 @@ close
 ;－－－◎イベントＣＧ０６　差分c 演出で
 @cg1(evcm_0602, 3)
 
-KOE(000203499,001)【@天使】"『GUARD SKILL: DISTORTION』"R //『ガードスキル…ディストーション』R
+KOE(000203499,001)【@天使】"『GUARD SKILL…DISTORTION』"R //『ガードスキル…ディストーション』R
 
 close
 @pcmch_play(0, @ディストーション生成)		//効果音(ディストーション)
