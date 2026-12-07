@@ -162,6 +162,8 @@ command $$lyrics_begin()
 			@歌词歌曲ID = @MySongINDEX
 		case ("thousandenemies")
 			@歌词歌曲ID = @ThousandEnemiesIndex
+		case ("mysoul")
+			@歌词歌曲ID = @MySoulYourBeatsIndex
 	}
 
 	// 2) 按歌曲 ID 确认要读取的数据库和循环参数
@@ -182,6 +184,10 @@ command $$lyrics_begin()
 			@歌词数据库 = @ThousandEnemiesDB
 			@歌词曲长 = @ThousandEnemies曲长
 			@歌词循环点 = @ThousandEnemies循环点
+		case(@MySoulYourBeatsIndex)
+			@歌词数据库 = @MySoulYourBeatsDB
+			@歌词曲长 = @MySoulYourBeats曲长
+			@歌词循环点 = @MySoulYourBeats循环点
 	}
 
 	if (@歌词数据库 < 0) {

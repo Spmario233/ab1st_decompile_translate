@@ -23,6 +23,9 @@
 #define @ThousandEnemiesINDEX 3
 #define @ThousandEnemiesDB 6
 
+#define @MySoulYourBeatsINDEX 4
+#define @MySoulYourBeatsDB 7
+
 // ---- 逐帧处理使用的 frame action 频道 ----
 // 本作已用 0-4、11-14，声音系统占 9-15，这里取 20
 #define @歌词FA频道 20
@@ -65,6 +68,9 @@
 
 #define @ThousandEnemies曲长 86671
 #define @ThousandEnemies循环点 25190
+
+#define @MySoulYourBeats曲长 148965
+#define @MySoulYourBeats循环点 139034
 
 // ---- 对外接口 ----
 #macro @歌词开始 $$lyrics_start
