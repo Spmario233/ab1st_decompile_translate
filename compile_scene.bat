@@ -6,6 +6,7 @@ siglus-ssu -d --c dat\crowsong.csv binary\1st_beat\dat\crowsong.dbs
 siglus-ssu -d --c dat\alchemy.csv binary\1st_beat\dat\alchemy.dbs
 siglus-ssu -d --c dat\mysong.csv binary\1st_beat\dat\mysong.dbs
 siglus-ssu -d --c dat\thousandenemies.csv binary\1st_beat\dat\thousandenemies.dbs
+siglus-ssu -d --c dat\mysoul.csv binary\1st_beat\dat\mysoul.dbs
 
 @echo off
 
