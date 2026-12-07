@@ -1,0 +1,119 @@
+# GameInstaller — 《Angel Beats! -1st beat-》简体中文汉化补丁自安装程序
+
+本目录存放《Angel Beats! -1st beat-》简体中文重编译汉化补丁单文件自安装程序的源代码、资源文件与封包脚本。
+
+## 1. 技术方案
+
+- **安装向导本体（`stub.exe`）**：基于原生 Win32 C++17（MSVC 32 位，静态链接 `/MT`），零外部运行时依赖，兼容 Windows 7 / 8 / 10 / 11，支持高 DPI（`PerMonitorV2`）、ComCtl32 v6 视觉样式以及 UAC 管理员提权（支持向 `C:\Program Files (x86)\...` 等受保护目录安装）。
+- **单文件自解压封包（ABPK v1）**：由 `pack.py` 将仓库 `binary\` 目录下的全部汉化补丁文件封包并追加到 `stub.exe` 末尾，生成单个可执行安装包 `dist\AngelBeats_1st_beat_CHS_Setup.exe`。
+  - 对 `.mp3` / `.mp4` / `.png` / `.jpg` / `.omv` 等已压缩媒体文件采用 **Store**（直存），避免重复压缩耗时；
+  - 对 `.exe` / `.dll` / `.ttf` / `.g00` / `.recompile` / 文本等文件采用 **RFC 1951 Raw Deflate** 压缩（若压缩后体积未小于原始大小的 98% 则自动回退为 Store）；
+  - 安装时直接从自身 EXE 尾部流式解压到目标游戏目录，不占用临时目录双倍磁盘空间，并逐文件校验 IEEE CRC32。
+
+## 2. 安装向导步骤
+
+安装程序严格按照以下 6 步向导流程运行：
+
+1. **欢迎界面**：展示汉化补丁简介、安装前注意事项与图标。
+2. **许可协议界面**：内嵌项目根目录的完整 `LICENSE`（GNU GPLv3），需勾选同意协议后方可进入下一步。
+3. **选择原版游戏文件夹界面**：提供两个分支供玩家选择：
+   - **自动搜索**（界面明确提醒全盘搜索耗时较长）：
+     - 先读取注册表（`HKLM/HKCU\SOFTWARE\Key\AngelBeats!` 与 `VisualArt's\AngelBeats!`，兼容 32/64 位视图）与安装程序附近目录，再多线程并行扫描所有本地固定/可移动磁盘；
+     - 不依赖原版 `SiglusEngine.exe` 的 MD5（规避光盘版、下载版或已打旧汉化补丁导致 EXE 不同的问题），而是利用内置的 `1st_beat\SiglusMovieFF.resources.txt` 清单核验全部 **3178 项原版游戏资源文件**；
+     - 将所有资源文件完整的原版游戏目录列于结果列表中，供玩家点选其一作为安装目录，并支持随时停止搜索。
+   - **手动选择**：
+     - 提供现代文件夹选择对话框（`IFileOpenDialog`）与路径编辑框；
+     - **防呆处理**：若玩家误选了内层的 `1st_beat` 文件夹，安装程序会自动将其调整为外层的游戏根目录并给出提示；
+     - 实时检查所选目录的原版资源完整性，缺少资源时给予明确警告。
+4. **安装进度条界面**：
+   - 后台线程流式释放 `binary\` 下的全部文件并覆盖同名旧文件（写入前自动清除只读/隐藏属性，若文件被正在运行的游戏占用则弹窗提示关闭后重试）；
+   - 全部文件释放完成后，自动检查目标根目录及 `1st_beat\` 子目录中是否存在旧版调试文件 **`SiglusDebugger3.dll`**；若存在则弹窗提示：
+     > 当前原版游戏文件夹内存在可能影响游戏启动的调试文件（SiglusDebugger3.dll），是否将其删除？
+     
+     玩家选择【是】后自动将其强制删除（新版汉化补丁已升级至《anemoi》版 SiglusEngine，旧版调试文件会导致兼容性冲突）。
+5. **创建快捷方式界面**：
+   - 询问玩家是否创建桌面快捷方式与开始菜单快捷方式，快捷方式目标指向 `<安装目录>\GameLauncher.exe`。
+6. **结束界面**：
+   - 汇总安装路径、快捷方式创建结果与调试文件处理状态，并提供「立即启动游戏启动器（GameLauncher.exe）」选项。
+
+## 3. 目录与源码结构
+
+```text
+GameInstaller/
+├─ installer.ico          # 安装程序与向导界面的多分辨率图标
+├─ build.bat              # 调用 MSVC (vswhere + vcvars32) 编译 build\stub.exe
+├─ pack.py                # 将 build\stub.exe 与 ..\binary 封包为单文件 SFX EXE
+├─ README.md              # 本说明文档
+├─ src/
+│  ├─ main.cpp            # Win32 6 步向导界面、消息调度、调试文件检测与流程控制
+│  ├─ archive.h / .cpp    # ABPK v1 尾挂归档解析与流式释放（含 CRC32 校验）
+│  ├─ inflate.h / .cpp    # 零依赖 RFC 1951 Raw Deflate 流式解压器与 CRC32 实现
+│  ├─ scanner.h / .cpp    # 3178 项资源清单校验、手动路径防呆、全盘多线程扫描、SiglusDebugger3.dll 检测
+│  ├─ shortcut.h / .cpp   # COM IShellLinkW 桌面 / 开始菜单快捷方式创建
+│  ├─ resource.h          # 资源 ID 定义
+│  ├─ installer.rc        # 图标、版本信息与内嵌 GPLv3 LICENSE 资源脚本
+│  └─ installer.manifest  # ComCtl32 v6、HighDPI (PerMonitorV2) 与 UAC 清单
+├─ build/                 # (已加入 .gitignore) 编译中间文件与 stub.exe
+└─ dist/                  # (已加入 .gitignore) 最终生成的单文件安装包
+```
+
+## 4. ABPK v1 自解压封包格式
+
+最终安装包由四段顺序拼接而成：
+
+```text
++--------------------------------------------------+
+| stub.exe (原生 Win32 PE 可执行文件)               |  [0 .. payloadOffset)
++--------------------------------------------------+
+| 文件数据流 (逐文件 STORE 或 Raw DEFLATE)          |  [payloadOffset .. indexOffset)
++--------------------------------------------------+
+| 目录索引表 (fileCount 条 Record + UTF-8 相对路径) |  [indexOffset .. indexOffset + indexSize)
++--------------------------------------------------+
+| AbpkFooter (56 字节定长尾标，小端序)              |  [fileSize - 56 .. fileSize)
++--------------------------------------------------+
+```
+
+- **AbpkFooter（56 字节，`<8sIIQQQQII`）**：`magic ("AB1STPK1")`、`version (1)`、`fileCount`、`payloadOffset`、`indexOffset`、`indexSize`、`totalRawBytes`、`indexCrc32`、`reserved (0)`。
+- **AbpkIndexRecord（32 字节，`<QQQIHH`）+ 路径字节**：`dataOffset`（相对 `payloadOffset`）、`compSize`、`rawSize`、`crc32`、`method (0=STORE, 1=DEFLATE)`、`pathLen`、`utf8Path[pathLen]`。
+
+## 5. 构建与打包方法
+
+### 环境要求
+
+- Windows + Visual Studio Build Tools / Visual Studio（含 C++ x86/x64 工具链，`vswhere.exe` 可自动定位）
+- Python 3.10+（仅使用标准库，无需额外第三方包）
+- 仓库根目录 `binary\` 下已通过 `compile_scene.bat`、`compile_exe.bat`、`compile_launcher.bat` 生成完整补丁文件
+
+### 一键构建
+
+直接运行仓库根目录的构建脚本：
+
+```bat
+compile_installer.bat
+```
+
+自动化脚本调用时可附加 `--no-pause` 跳过结尾暂停：
+
+```bat
+compile_installer.bat --no-pause
+```
+
+构建完成后，单文件自安装程序位于：
+
+```text
+GameInstaller\dist\AngelBeats_1st_beat_CHS_Setup.exe
+```
+
+### 仅重新打包（未修改 C++ 源码时）
+
+若仅更新了 `binary\` 中的补丁文件且已存在 `GameInstaller\build\stub.exe`，可直接运行：
+
+```bat
+python GameInstaller\pack.py
+```
+
+`pack.py` 支持自定义参数：`--stub`、`--binary`、`--output`、`--level`（Deflate 压缩等级 1–9，默认 6）。
+
+## 6. 开源协议
+
+本安装程序源代码遵循项目根目录的 [GNU General Public License v3.0](../LICENSE) 开源协议。

@@ -32,3 +32,6 @@ exe_export/SiglusEngine_CHS_RECOMPILE.exe.bak
 SiglusEngine/SiglusEngine_CHS_RECOMPILE.exe
 /SiglusMovieFF/build
 /SiglusMovieFF/dist
+/GameInstaller/build
+/GameInstaller/dist
+/GameInstaller/__pycache__

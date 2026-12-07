@@ -1,0 +1,34 @@
+#include <winver.h>
+#include "resource.h"
+
+IDI_INSTALLER_ICON  ICON    "..\\installer.ico"
+IDR_LICENSE_TEXT    RCDATA  "..\\..\\LICENSE"
+
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION     1,0,0,0
+PRODUCTVERSION  1,0,0,0
+FILEFLAGSMASK   VS_FFI_FILEFLAGSMASK
+FILEFLAGS       0x0L
+FILEOS          VOS__WINDOWS32
+FILETYPE        VFT_APP
+FILESUBTYPE     VFT2_UNKNOWN
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "080404B0"
+        BEGIN
+            VALUE "CompanyName",      "死了没法儿忍汉化组"
+            VALUE "FileDescription",  "Angel Beats! -1st beat- 简体中文汉化补丁安装程序"
+            VALUE "FileVersion",      "1.0.0.0"
+            VALUE "InternalName",     "AngelBeats_1st_beat_CHS_Setup"
+            VALUE "LegalCopyright",   "GNU General Public License v3.0"
+            VALUE "OriginalFilename", "AngelBeats_1st_beat_CHS_Setup.exe"
+            VALUE "ProductName",      "Angel Beats! -1st beat- 简体中文重编译汉化补丁"
+            VALUE "ProductVersion",   "1.0.0.0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0804, 1200
+    END
+END
