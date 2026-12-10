@@ -21,6 +21,16 @@ if errorlevel 1 (
 )
 
 echo.
+echo [compile_installer] Resetting output integrity level to Medium...
+if exist "binary" (
+  icacls "binary" /setintegritylevel "(OI)(CI)Medium" /Q >nul 2>&1
+  icacls "binary\*" /setintegritylevel Medium /T /C /Q >nul 2>&1
+)
+if exist "GameInstaller\dist\AngelBeats_1st_beat_CHS_Setup.exe" (
+  icacls "GameInstaller\dist\AngelBeats_1st_beat_CHS_Setup.exe" /setintegritylevel Medium /Q >nul 2>&1
+)
+
+echo.
 echo [compile_installer] OK: GameInstaller\dist\AngelBeats_1st_beat_CHS_Setup.exe
 popd
 if "%NO_PAUSE%"=="0" pause

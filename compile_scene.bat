@@ -19,4 +19,7 @@ cd ..\
 @echo on
 python comment_check.py
 
+icacls "binary" /setintegritylevel "(OI)(CI)Medium" /Q >nul 2>&1
+icacls "binary\*" /setintegritylevel Medium /T /C /Q >nul 2>&1
+
 pause

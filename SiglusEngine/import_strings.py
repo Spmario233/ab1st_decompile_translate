@@ -47,7 +47,7 @@ def parse_pe(data):
         vsize, vaddr, raw_size, raw_ptr = struct.unpack_from('<IIII', data, off + 8)
         # 与 dlgtemplate 一致: 第4项为 RVA (vaddr)
         sections.append((name, raw_ptr, raw_size, vaddr, vsize))
-    return sections
+    return sections, image_base
 
 
 def _read_utf16(data, start, rend):
@@ -209,6 +209,142 @@ def rva_to_raw_from(data, sections, rva):
 
 
 # ---------------------------------------------------------------------------
+# .text 中 MSVC std::wstring 硬编码字面量长度修正
+# ---------------------------------------------------------------------------
+# MSVC 在编译 std::wstring(L"...", len) / operator+ / append 时会把原文字面量长度
+# 硬编码为 push imm 指令。rdata 缩短补 0 后，若不修正这些硬编码长度，std::wstring
+# 内部会携带尾部 \0，导致后续拼接内容（如系统错误详情、对象名、字体名等）被截断。
+_WSTRING_HELPER_RVAS = (0x131e70, 0x1362e0, 0x162f30)
+
+
+def _modrm_len(buf, pos):
+    """返回 x86-32 ModRM(+SIB+disp) 的字节数。"""
+    if pos >= len(buf):
+        return None
+    modrm = buf[pos]
+    mod = (modrm >> 6) & 3
+    rm = modrm & 7
+    n = 1
+    if mod == 3:
+        return n
+    if rm == 4:  # SIB
+        if pos + 1 >= len(buf):
+            return None
+        sib = buf[pos + 1]
+        n += 1
+        if mod == 0 and (sib & 7) == 5:
+            n += 4
+    elif mod == 0 and rm == 5:
+        n += 4
+    if mod == 1:
+        n += 1
+    elif mod == 2:
+        n += 4
+    return n
+
+
+def _only_safe_mid_insns(buf, start, end):
+    """校验 [start, end) 内仅包含编译器插入的已知非栈修改指令。"""
+    p = start
+    while p < end:
+        b0 = buf[p]
+        if b0 == 0x0F and p + 2 <= end:
+            b1 = buf[p + 1]
+            if b1 == 0x57 and p + 3 <= end and buf[p + 2] == 0xC0:
+                # xorps xmm0, xmm0
+                p += 3
+                continue
+            if b1 in (0x11, 0x47):
+                # movups [mem], xmm / cmova reg, [mem]
+                ml = _modrm_len(buf, p + 2)
+                if ml is None:
+                    return False
+                p += 2 + ml
+                continue
+            return False
+        if b0 == 0xC7:
+            # mov dword ptr [mem], 0
+            ml = _modrm_len(buf, p + 1)
+            if ml is None or p + 1 + ml + 4 > end:
+                return False
+            if buf[p + 1 + ml:p + 1 + ml + 4] != b'\x00\x00\x00\x00':
+                return False
+            p += 1 + ml + 4
+            continue
+        if b0 == 0x89:
+            # mov [mem], reg
+            ml = _modrm_len(buf, p + 1)
+            if ml is None:
+                return False
+            p += 1 + ml
+            continue
+        if b0 == 0xA3 and p + 5 <= end:
+            # mov [moffs32], eax
+            p += 5
+            continue
+        return False
+    return p == end
+
+
+def patch_wstring_lengths(data, sections, image_base, rdata_shortened):
+    """将 .text 中针对已缩短 rdata 字面量的硬编码 push <orig_len> 更新为 <new_len>。"""
+    if not rdata_shortened:
+        return 0
+    text_sec = next((s for s in sections if s[0] == '.text'), None)
+    rdata_sec = next((s for s in sections if s[0] == '.rdata'), None)
+    if not text_sec or not rdata_sec:
+        return 0
+    _, t_raw, t_size, t_rva, _ = text_sec
+    _, r_raw, r_size, r_rva, _ = rdata_sec
+
+    helper_vas = {image_base + rva for rva in _WSTRING_HELPER_RVAS}
+    for rva in _WSTRING_HELPER_RVAS:
+        raw = t_raw + (rva - t_rva)
+        if not (t_raw <= raw < t_raw + t_size - 4):
+            return 0
+        if data[raw] not in (0x53, 0x55, 0x56, 0x57, 0x8B):
+            return 0
+
+    text_view = bytes(data[t_raw:t_raw + t_size])
+    patched = 0
+    for off, orig_len, new_len in rdata_shortened:
+        if not (r_raw <= off < r_raw + r_size):
+            continue
+        va = image_base + r_rva + (off - r_raw)
+        pat = b'\x68' + struct.pack('<I', va)
+        pos = 0
+        while True:
+            idx = text_view.find(pat, pos)
+            if idx == -1:
+                break
+            snip_end = min(len(text_view), idx + 40)
+            has_helper = False
+            for k in range(idx + 5, snip_end - 4):
+                if text_view[k] == 0xE8:
+                    rel = struct.unpack_from('<i', text_view, k + 1)[0]
+                    if (image_base + t_rva + k + 5 + rel) in helper_vas:
+                        has_helper = True
+                        break
+            if has_helper:
+                for back in range(2, min(32, idx + 1)):
+                    p = idx - back
+                    if orig_len < 128:
+                        if text_view[p] == 0x6A and text_view[p + 1] == orig_len:
+                            if _only_safe_mid_insns(text_view, p + 2, idx):
+                                data[t_raw + p + 1] = new_len
+                                patched += 1
+                                break
+                    else:
+                        if text_view[p] == 0x68 and struct.unpack_from('<I', text_view, p + 1)[0] == orig_len:
+                            if _only_safe_mid_insns(text_view, p + 5, idx):
+                                struct.pack_into('<I', data, t_raw + p + 1, new_len)
+                                patched += 1
+                                break
+            pos = idx + 1
+    return patched
+
+
+# ---------------------------------------------------------------------------
 # 主流程
 # ---------------------------------------------------------------------------
 def main():
@@ -221,7 +357,7 @@ def main():
 
     with open(exe_path, 'rb') as f:
         data = bytearray(f.read())
-    sections = parse_pe(data)
+    sections, image_base = parse_pe(data)
 
     pairs = parse_translation_file(trans_path)
     print(f'译文文件共 {len(pairs)} 条记录')
@@ -232,6 +368,7 @@ def main():
     too_long = []
     rsrc_trans = {}  # raw_off -> {item_idx: {field: newval}}
     rsrc_entries = []  # 记录 rsrc 条目的 id/item/f 用于定位
+    rdata_shortened = []  # [(off, orig_u16_len, new_u16_len), ...]
 
     # 先收集 rsrc 翻译, 再统一处理
     for hdr, orig, trans in pairs:
@@ -271,8 +408,15 @@ def main():
             ok, err = replace_rdata(data, off, orig, trans)
             if ok:
                 replaced += 1
+                orig_u16 = len(orig.encode('utf-16-le')) // 2
+                new_u16 = len(trans.encode('utf-16-le')) // 2
+                if new_u16 < orig_u16:
+                    rdata_shortened.append((off, orig_u16, new_u16))
             else:
                 too_long.append((orig, trans))
+
+    # 修正 .text 中已缩短 rdata 字面量的硬编码 std::wstring 长度，避免内嵌 \0 截断拼接文本
+    patched_lens = patch_wstring_lengths(data, sections, image_base, rdata_shortened)
 
     # 处理 rsrc 对话框
     if rsrc_trans:
@@ -286,6 +430,7 @@ def main():
             sys.exit(1)
 
     print(f'成功替换: {replaced} 条')
+    print(f'修正硬编码 wstring 长度: {patched_lens} 处')
     print(f'译文留空(未修改): {unchanged} 条')
     print(f'超长被跳过: {len(too_long)} 条')
     for orig, trans in too_long[:20]:

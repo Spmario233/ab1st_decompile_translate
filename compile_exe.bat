@@ -28,6 +28,11 @@ if errorlevel 1 (
 )
 
 echo.
+echo [compile_exe] Resetting binary\ integrity level to Medium...
+icacls "binary" /setintegritylevel "(OI)(CI)Medium" /Q >nul 2>&1
+icacls "binary\*" /setintegritylevel Medium /T /C /Q >nul 2>&1
+
+echo.
 echo [compile_exe] OK
 popd
 endlocal
