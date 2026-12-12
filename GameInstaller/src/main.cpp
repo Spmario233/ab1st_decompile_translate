@@ -542,11 +542,13 @@ bool SaveUninstallManifestForTarget(const std::wstring& targetDir,
                                     const std::vector<std::wstring>& newShortcutDirs,
                                     std::wstring& outError) {
     UninstallManifest um;
-    um.files.reserve(g_app.archive.entries().size());
+    um.files.reserve(g_app.archive.entries().size() + 1);
     for (const AbpkEntry& e : g_app.archive.entries()) {
         if (_wcsicmp(e.relPathWide.c_str(), kUninstallerExeName) == 0) continue;
         um.files.push_back(e.relPathWide);
     }
+    // Include GameLauncher runtime config file so uninstall removes it cleanly.
+    um.files.push_back(L"glconfig.ini");
 
     std::wstring base = targetDir;
     while (base.size() > 3 && (base.back() == L'\\' || base.back() == L'/')) {
@@ -845,6 +847,8 @@ void HandleNextClick() {
                 if (CreateStartMenuUninstallShortcut(g_app.finalTargetDir, uninstLnk, uninstFolder, uninstErr)) {
                     g_app.createdShortcuts.push_back(uninstLnk);
                     g_app.createdShortcutDirs.push_back(uninstFolder);
+                } else {
+                    errors += L"创建开始菜单卸载快捷方式失败：" + uninstErr + L"\n";
                 }
             }
         }

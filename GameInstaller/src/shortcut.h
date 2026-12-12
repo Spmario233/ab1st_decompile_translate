@@ -11,7 +11,9 @@ bool CreateShellShortcut(const std::wstring& lnkPath,
                          const std::wstring& description,
                          const std::wstring& iconPath,
                          int iconIndex,
-                         std::wstring& outError);
+                         std::wstring& outError,
+                         const std::wstring& appUserModelId = L"",
+                         bool forceIncludeInLauncher = false);
 
 // Helper to create the Desktop shortcut for GameLauncher.exe.
 bool CreateDesktopGameShortcut(const std::wstring& installRootDir,

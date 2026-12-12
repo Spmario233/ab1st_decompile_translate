@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """简单的音乐播放器模块：读取“注释歌曲”目录下的 MP3 文件并播放。"""
 
+import configparser
 import io
 import os
 import random
@@ -26,6 +27,8 @@ except Exception:
     AUDIO_DEPS_READY = False
 
 MUSIC_FOLDER_NAME = "注释歌曲"
+CONFIG_FILE_NAME = "glconfig.ini"
+CONFIG_SECTION_MUSIC = "music"
 ORDER_SEQUENTIAL = "顺序播放"
 ORDER_SINGLE_LOOP = "单曲循环"
 ORDER_RANDOM = "随机播放"
@@ -169,6 +172,7 @@ class MusicPlayer:
         self.root = root
         self.scale = scale
         self.base_dir = Path(base_dir)
+        self.config_path = self.base_dir / CONFIG_FILE_NAME
 
         self.playlist = load_music_playlist(self.base_dir)
         self.lyrics = []
@@ -178,6 +182,9 @@ class MusicPlayer:
         self.paused = False
         self.order = ORDER_SEQUENTIAL
         self.volume = 1.0
+        self._loading_config = True
+        self._last_saved_state = None
+        self._saved_track_name = ""
 
         # 以下三个变量用于在 pygame 上维护一个较准确的播放进度。
         self._length_ms = 0
@@ -188,6 +195,7 @@ class MusicPlayer:
         self.cover_photo = None
         self.audio_ready = False
 
+        config_loaded_cleanly = self._load_config()
         self._build_ui(parent)
 
         if AUDIO_DEPS_READY:
@@ -210,7 +218,119 @@ class MusicPlayer:
         else:
             self.status_label.config(text="缺少 pygame 或 mutagen，无法播放音频")
 
+        self._restore_saved_track()
+        self._loading_config = False
+        if not config_loaded_cleanly or not self.config_path.is_file():
+            self._save_config(force=True)
+        else:
+            self._last_saved_state = self._get_config_state()
+
         self.root.after(500, self._poll)
+
+    def _get_config_state(self):
+        track_name = ""
+        if 0 <= self.current_index < len(self.playlist):
+            track_name = self.playlist[self.current_index].name
+        volume_percent = max(0, min(100, round(self.volume * 100)))
+        return (track_name, self.order, volume_percent)
+
+    def _load_config(self):
+        """从 GameLauncher.exe 同级目录的 glconfig.ini 读取音乐播放器设置。"""
+        if not self.config_path.is_file():
+            return False
+
+        parser = configparser.ConfigParser(interpolation=None)
+        try:
+            with self.config_path.open("r", encoding="utf-8-sig") as f:
+                parser.read_file(f)
+        except Exception:
+            return False
+
+        if not parser.has_section(CONFIG_SECTION_MUSIC):
+            return False
+
+        section = parser[CONFIG_SECTION_MUSIC]
+        valid = True
+
+        saved_order = section.get("order", "").strip()
+        if saved_order in ORDER_MODES:
+            self.order = saved_order
+        else:
+            valid = False
+
+        saved_volume_raw = section.get("volume", "").strip()
+        if saved_volume_raw:
+            try:
+                percent = max(0, min(100, round(float(saved_volume_raw))))
+                self.volume = percent / 100.0
+            except (TypeError, ValueError):
+                valid = False
+        else:
+            valid = False
+
+        self._saved_track_name = section.get("track", "").strip()
+        return valid
+
+    def _find_track_index_by_name(self, track_name):
+        if not track_name or not self.playlist:
+            return None
+        target = track_name.lower()
+        for idx, path in enumerate(self.playlist):
+            if path.name.lower() == target:
+                return idx
+        for idx, path in enumerate(self.playlist):
+            if path.stem.lower() == target:
+                return idx
+        return None
+
+    def _restore_saved_track(self):
+        saved_index = self._find_track_index_by_name(self._saved_track_name)
+        if saved_index is None:
+            return
+
+        if self.audio_ready:
+            self._load_track(saved_index, autoplay=False)
+        else:
+            path = self.playlist[saved_index]
+            self.current_index = saved_index
+            self.listbox.selection_clear(0, tk.END)
+            self.listbox.selection_set(saved_index)
+            self.listbox.see(saved_index)
+            self._load_cover()
+            self._load_lyrics()
+            self.title_label.config(text=path.stem)
+
+    def _save_config(self, force=False):
+        """将当前曲目、循环模式和音量实时写入 glconfig.ini。"""
+        if self._loading_config:
+            return
+
+        state = self._get_config_state()
+        if not force and state == self._last_saved_state:
+            return
+
+        track_name, order_mode, volume_percent = state
+        parser = configparser.ConfigParser(interpolation=None)
+        if self.config_path.is_file():
+            try:
+                with self.config_path.open("r", encoding="utf-8-sig") as f:
+                    parser.read_file(f)
+            except Exception:
+                parser = configparser.ConfigParser(interpolation=None)
+
+        if not parser.has_section(CONFIG_SECTION_MUSIC):
+            parser.add_section(CONFIG_SECTION_MUSIC)
+
+        parser.set(CONFIG_SECTION_MUSIC, "track", track_name)
+        parser.set(CONFIG_SECTION_MUSIC, "order", order_mode)
+        parser.set(CONFIG_SECTION_MUSIC, "volume", str(volume_percent))
+
+        try:
+            with self.config_path.open("w", encoding="utf-8") as f:
+                parser.write(f)
+            self._last_saved_state = state
+        except Exception:
+            pass
 
     def _build_ui(self, parent):
         margin = round(10 * self.scale)
@@ -436,6 +556,7 @@ class MusicPlayer:
 
     def _on_order_change(self, event=None):
         self.order = self.order_var.get()
+        self._save_config()
         #self.status_label.config(text=f"播放顺序：{self.order}")
 
     def _apply_volume(self):
@@ -455,6 +576,7 @@ class MusicPlayer:
         if hasattr(self, "volume_value_label"):
             self.volume_value_label.config(text=f"{percent}%")
         self._apply_volume()
+        self._save_config()
 
     def _current_track_name(self):
         if self.current_index < 0 or self.current_index >= len(self.playlist):
@@ -556,6 +678,7 @@ class MusicPlayer:
         self.title_label.config(text=path.stem)
         self.total_time_label.config(text=_format_time(self._length_ms))
         self._update_progress_view(0)
+        self._save_config()
 
         if autoplay:
             self._start_playback(0)
@@ -733,6 +856,7 @@ class MusicPlayer:
         self.root.after(100, self._poll)
 
     def destroy(self):
+        self._save_config()
         if self.audio_ready:
             try:
                 pygame.mixer.music.stop()

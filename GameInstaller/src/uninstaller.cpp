@@ -900,6 +900,20 @@ void PaintSidebar(HDC hdc, int contentH) {
 
     int iconSz = g_app.S(96);
     if (g_app.iconLarge) {
+        int pad = g_app.S(10);
+        int bx = (sw - iconSz) / 2 - pad;
+        int by = g_app.S(46) - pad;
+        int br = g_app.S(16);
+        HBRUSH cardBrush = CreateSolidBrush(RGB(255, 255, 255));
+        HPEN cardPen = CreatePen(PS_SOLID, 1, RGB(210, 228, 248));
+        HGDIOBJ oldB = SelectObject(hdc, cardBrush);
+        HGDIOBJ oldP = SelectObject(hdc, cardPen);
+        RoundRect(hdc, bx, by, bx + iconSz + pad * 2, by + iconSz + pad * 2, br, br);
+        SelectObject(hdc, oldB);
+        SelectObject(hdc, oldP);
+        DeleteObject(cardBrush);
+        DeleteObject(cardPen);
+
         DrawIconEx(hdc, (sw - iconSz) / 2, g_app.S(46), g_app.iconLarge,
                    iconSz, iconSz, 0, nullptr, DI_NORMAL);
     }
@@ -1232,11 +1246,11 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
     g_app.brushBg = CreateSolidBrush(RGB(245, 247, 250));
     g_app.brushFooter = CreateSolidBrush(RGB(240, 242, 246));
 
-    g_app.iconLarge = static_cast<HICON>(LoadImageW(hInst, MAKEINTRESOURCEW(IDI_INSTALLER_ICON),
+    g_app.iconLarge = static_cast<HICON>(LoadImageW(hInst, MAKEINTRESOURCEW(IDI_UNINSTALLER_ICON),
                                                     IMAGE_ICON, g_app.S(96), g_app.S(96), LR_DEFAULTCOLOR));
-    g_app.iconBanner = static_cast<HICON>(LoadImageW(hInst, MAKEINTRESOURCEW(IDI_INSTALLER_ICON),
+    g_app.iconBanner = static_cast<HICON>(LoadImageW(hInst, MAKEINTRESOURCEW(IDI_UNINSTALLER_ICON),
                                                      IMAGE_ICON, g_app.S(44), g_app.S(44), LR_DEFAULTCOLOR));
-    g_app.iconSmall = static_cast<HICON>(LoadImageW(hInst, MAKEINTRESOURCEW(IDI_INSTALLER_ICON),
+    g_app.iconSmall = static_cast<HICON>(LoadImageW(hInst, MAKEINTRESOURCEW(IDI_UNINSTALLER_ICON),
                                                     IMAGE_ICON, GetSystemMetrics(SM_CXSMICON),
                                                     GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR));
 

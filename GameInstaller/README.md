@@ -49,7 +49,8 @@
 
 ```text
 GameInstaller/
-├─ installer.ico             # 安装程序与卸载程序的共享多分辨率图标
+├─ installer.ico             # 安装程序的多分辨率图标
+├─ uninstall.ico             # 卸载程序的多分辨率图标（16/24/32/48/64/128/256）
 ├─ build.bat                 # 调用 MSVC (vswhere + vcvars32) 编译 build\stub.exe 与 build\uninstaller.exe
 ├─ pack.py                   # 将 build\stub.exe、build\uninstaller.exe 与 ..\binary 封包为单文件 SFX EXE
 ├─ README.md                 # 本说明文档
@@ -133,6 +134,11 @@ python GameInstaller\pack.py
 
 ## 7. 修改记录
 
+- **2026-12-12（更新 3）**：
+  1. 规避 Windows 11 开始菜单自动隐藏“卸载”快捷方式并拍平单项目二级文件夹的行为：将开始菜单卸载快捷方式更名为 `移除 Angel Beats! -1st beat- 简体中文汉化补丁.lnk`，为其写入独立的 `System.AppUserModel.ID` 与 `System.AppUserModel.ExcludedFromLauncher = 0`，并在重装时自动清理旧版 `卸载 ...lnk`。
+- **2026-12-12（更新 2）**：
+  1. 将启动器音乐播放器的持久化配置文件 `glconfig.ini` 加入卸载程序的 `ABUN v1` 卸载清单，确保卸载补丁时一并清理；同时明确开始菜单快捷方式勾选提示并完善卸载快捷方式（位于开始菜单二级菜单 `Angel Beats! -1st beat-` 内，与启动器快捷方式并列）的错误回报。
+  2. 新增由 `uninstall.png` 生成的 7 尺寸多分辨率图标 `GameInstaller\uninstall.ico`（含 16×16、24×24、32×32、48×48、64×64、128×128、256×256），切换 `uninstaller.rc` 与 `uninstaller.cpp` 使用该独立图标，并为卸载程序侧边栏图标添加圆角白底衬托。
 - **2026-12-12**：
   1. 将安装完成后检测到 `SiglusDebugger3.dll` 的处理方式由直接删除调整为「备份并删除」（重命名为 `SiglusDebugger3.dll.bak`，若已存在则自动顺延为 `.bak.1` 等），并在卸载清单中记录备份映射以便卸载时自动恢复。
   2. 新增独立汉化补丁卸载程序 `Uninstall_CHS.exe`（由 `build.bat` 编译并通过 `pack.py` 打包进安装包，安装后写入内嵌 ABUN v1 安装清单并同步创建开始菜单卸载快捷方式与 Windows 卸载注册表项）：

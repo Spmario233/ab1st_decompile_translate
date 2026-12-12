@@ -1,7 +1,7 @@
 #include <winver.h>
 #include "resource.h"
 
-IDI_INSTALLER_ICON  ICON    "..\\installer.ico"
+IDI_UNINSTALLER_ICON  ICON    "..\\uninstall.ico"
 
 VS_VERSION_INFO VERSIONINFO
 FILEVERSION     1,0,0,0

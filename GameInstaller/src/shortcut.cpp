@@ -2,7 +2,10 @@
 #include <windows.h>
 #include <shlobj.h>
 #include <shobjidl.h>
+#include <propsys.h>
 #include <objbase.h>
+
+#include <cstring>
 
 #include "shortcut.h"
 
@@ -11,10 +14,24 @@ namespace abinst {
 namespace {
 
 constexpr wchar_t kShortcutDisplayName[] = L"Angel Beats! -1st beat- 简体中文版";
-constexpr wchar_t kUninstallShortcutDisplayName[] = L"卸载 Angel Beats! -1st beat- 简体中文汉化补丁";
+constexpr wchar_t kUninstallShortcutDisplayName[] = L"移除 Angel Beats! -1st beat- 简体中文汉化补丁";
+constexpr wchar_t kLegacyUninstallShortcutDisplayName[] = L"卸载 Angel Beats! -1st beat- 简体中文汉化补丁";
 constexpr wchar_t kStartMenuFolderName[] = L"Angel Beats! -1st beat-";
 constexpr wchar_t kShortcutDescription[] = L"启动《Angel Beats! -1st beat-》简体中文汉化版（GameLauncher）";
-constexpr wchar_t kUninstallShortcutDescription[] = L"卸载《Angel Beats! -1st beat-》简体中文汉化补丁";
+constexpr wchar_t kUninstallShortcutDescription[] = L"移除《Angel Beats! -1st beat-》简体中文汉化补丁";
+constexpr wchar_t kLauncherAumid[] = L"AB1stBeat.CHS.GameLauncher";
+constexpr wchar_t kRemoverAumid[] = L"AB1stBeat.CHS.RemovePatch";
+
+// {9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3}, 5  (System.AppUserModel.ID)
+constexpr PROPERTYKEY kPkeyAppUserModelId = {
+    {0x9F4C2855, 0x9F79, 0x4B39, {0xA8, 0xD0, 0xE1, 0xD4, 0x2D, 0xE1, 0xD5, 0xF3}},
+    5
+};
+// {9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3}, 23 (System.AppUserModel.ExcludedFromLauncher)
+constexpr PROPERTYKEY kPkeyAppUserModelExcludedFromLauncher = {
+    {0x9F4C2855, 0x9F79, 0x4B39, {0xA8, 0xD0, 0xE1, 0xD4, 0x2D, 0xE1, 0xD5, 0xF3}},
+    23
+};
 
 std::wstring GetKnownFolder(REFKNOWNFOLDERID id) {
     PWSTR raw = nullptr;
@@ -41,7 +58,9 @@ bool CreateShellShortcut(const std::wstring& lnkPath,
                          const std::wstring& description,
                          const std::wstring& iconPath,
                          int iconIndex,
-                         std::wstring& outError) {
+                         std::wstring& outError,
+                         const std::wstring& appUserModelId,
+                         bool forceIncludeInLauncher) {
     IShellLinkW* psl = nullptr;
     HRESULT hr = CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER,
                                   IID_IShellLinkW, reinterpret_cast<void**>(&psl));
@@ -57,6 +76,35 @@ bool CreateShellShortcut(const std::wstring& lnkPath,
     }
     if (!iconPath.empty()) {
         psl->SetIconLocation(iconPath.c_str(), iconIndex);
+    }
+
+    if (!appUserModelId.empty() || forceIncludeInLauncher) {
+        IPropertyStore* pps = nullptr;
+        if (SUCCEEDED(psl->QueryInterface(IID_IPropertyStore, reinterpret_cast<void**>(&pps))) && pps) {
+            if (!appUserModelId.empty()) {
+                size_t bytes = (appUserModelId.size() + 1) * sizeof(wchar_t);
+                LPWSTR copy = static_cast<LPWSTR>(CoTaskMemAlloc(bytes));
+                if (copy) {
+                    std::memcpy(copy, appUserModelId.c_str(), bytes);
+                    PROPVARIANT pv;
+                    PropVariantInit(&pv);
+                    pv.vt = VT_LPWSTR;
+                    pv.pwszVal = copy;
+                    pps->SetValue(kPkeyAppUserModelId, pv);
+                    PropVariantClear(&pv);
+                }
+            }
+            if (forceIncludeInLauncher) {
+                PROPVARIANT pv;
+                PropVariantInit(&pv);
+                pv.vt = VT_UI4;
+                pv.ulVal = 0;
+                pps->SetValue(kPkeyAppUserModelExcludedFromLauncher, pv);
+                PropVariantClear(&pv);
+            }
+            pps->Commit();
+            pps->Release();
+        }
     }
 
     IPersistFile* ppf = nullptr;
@@ -120,7 +168,7 @@ bool CreateStartMenuGameShortcut(const std::wstring& installRootDir,
     std::wstring exe = root + L"\\GameLauncher.exe";
     std::wstring lnk = folder + L"\\" + kShortcutDisplayName + L".lnk";
 
-    if (!CreateShellShortcut(lnk, exe, root, kShortcutDescription, exe, 0, outError)) {
+    if (!CreateShellShortcut(lnk, exe, root, kShortcutDescription, exe, 0, outError, kLauncherAumid, false)) {
         return false;
     }
     outCreatedPath = lnk;
@@ -143,11 +191,15 @@ bool CreateStartMenuUninstallShortcut(const std::wstring& installRootDir,
     std::wstring folder = programs + L"\\" + kStartMenuFolderName;
     CreateDirectoryW(folder.c_str(), nullptr);
 
+    // Clean up legacy "卸载 ..." shortcut if present so Windows Start Menu doesn't keep a hidden ghost entry.
+    std::wstring legacyLnk = folder + L"\\" + kLegacyUninstallShortcutDisplayName + L".lnk";
+    DeleteFileW(legacyLnk.c_str());
+
     std::wstring root = TrimTrailingSlash(installRootDir);
     std::wstring exe = root + L"\\Uninstall_CHS.exe";
     std::wstring lnk = folder + L"\\" + kUninstallShortcutDisplayName + L".lnk";
 
-    if (!CreateShellShortcut(lnk, exe, root, kUninstallShortcutDescription, exe, 0, outError)) {
+    if (!CreateShellShortcut(lnk, exe, root, kUninstallShortcutDescription, exe, 0, outError, kRemoverAumid, true)) {
         return false;
     }
     outCreatedPath = lnk;
