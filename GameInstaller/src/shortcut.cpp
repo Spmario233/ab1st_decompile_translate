@@ -11,8 +11,10 @@ namespace abinst {
 namespace {
 
 constexpr wchar_t kShortcutDisplayName[] = L"Angel Beats! -1st beat- 简体中文版";
+constexpr wchar_t kUninstallShortcutDisplayName[] = L"卸载 Angel Beats! -1st beat- 简体中文汉化补丁";
 constexpr wchar_t kStartMenuFolderName[] = L"Angel Beats! -1st beat-";
 constexpr wchar_t kShortcutDescription[] = L"启动《Angel Beats! -1st beat-》简体中文汉化版（GameLauncher）";
+constexpr wchar_t kUninstallShortcutDescription[] = L"卸载《Angel Beats! -1st beat-》简体中文汉化补丁";
 
 std::wstring GetKnownFolder(REFKNOWNFOLDERID id) {
     PWSTR raw = nullptr;
@@ -122,6 +124,34 @@ bool CreateStartMenuGameShortcut(const std::wstring& installRootDir,
         return false;
     }
     outCreatedPath = lnk;
+    return true;
+}
+
+bool CreateStartMenuUninstallShortcut(const std::wstring& installRootDir,
+                                      std::wstring& outCreatedPath,
+                                      std::wstring& outFolderPath,
+                                      std::wstring& outError) {
+    std::wstring programs = GetKnownFolder(FOLDERID_Programs);
+    if (programs.empty()) {
+        programs = GetKnownFolder(FOLDERID_CommonPrograms);
+    }
+    if (programs.empty()) {
+        outError = L"无法获取开始菜单程序目录路径。";
+        return false;
+    }
+
+    std::wstring folder = programs + L"\\" + kStartMenuFolderName;
+    CreateDirectoryW(folder.c_str(), nullptr);
+
+    std::wstring root = TrimTrailingSlash(installRootDir);
+    std::wstring exe = root + L"\\Uninstall_CHS.exe";
+    std::wstring lnk = folder + L"\\" + kUninstallShortcutDisplayName + L".lnk";
+
+    if (!CreateShellShortcut(lnk, exe, root, kUninstallShortcutDescription, exe, 0, outError)) {
+        return false;
+    }
+    outCreatedPath = lnk;
+    outFolderPath = folder;
     return true;
 }
 

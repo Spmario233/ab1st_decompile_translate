@@ -23,4 +23,10 @@ bool CreateStartMenuGameShortcut(const std::wstring& installRootDir,
                                  std::wstring& outCreatedPath,
                                  std::wstring& outError);
 
+// Helper to create the Start Menu shortcut for Uninstall_CHS.exe.
+bool CreateStartMenuUninstallShortcut(const std::wstring& installRootDir,
+                                      std::wstring& outCreatedPath,
+                                      std::wstring& outFolderPath,
+                                      std::wstring& outError);
+
 } // namespace abinst

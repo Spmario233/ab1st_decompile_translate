@@ -11,6 +11,7 @@
 #include "resource.h"
 #include "scanner.h"
 #include "shortcut.h"
+#include "uninstall_manifest.h"
 
 #include <atomic>
 #include <cmath>
@@ -176,7 +177,14 @@ struct AppState {
     bool extractRunning = false;
     bool extractSuccess = false;
     bool debuggerFound = false;
-    bool debuggerDeleted = false;
+    bool debuggerBackedUp = false;
+    std::vector<BackupPair> debuggerBackups;
+    std::vector<BackupPair> priorBackups;
+    std::vector<std::wstring> priorShortcuts;
+    std::vector<std::wstring> priorShortcutDirs;
+    std::vector<std::wstring> createdShortcuts;
+    std::vector<std::wstring> createdShortcutDirs;
+    bool uninstallerReady = false;
 
     // Shortcut / Finish state
     bool desktopShortcutCreated = false;
@@ -503,6 +511,81 @@ bool BrowseForFolderModern(HWND owner, const std::wstring& initialDir, std::wstr
     return ok;
 }
 
+std::wstring MakeRelativeToBase(const std::wstring& baseDir, const std::wstring& fullPath) {
+    std::wstring base = baseDir;
+    while (base.size() > 3 && (base.back() == L'\\' || base.back() == L'/')) {
+        base.pop_back();
+    }
+    std::wstring sep = (!base.empty() && base.back() == L'\\') ? L"" : L"\\";
+    std::wstring prefix = base + sep;
+    if (fullPath.size() > prefix.size() && _wcsnicmp(fullPath.c_str(), prefix.c_str(), prefix.size()) == 0) {
+        return fullPath.substr(prefix.size());
+    }
+    return fullPath;
+}
+
+std::wstring GetUninstallerExePath(const std::wstring& targetDir) {
+    std::wstring base = targetDir;
+    while (base.size() > 3 && (base.back() == L'\\' || base.back() == L'/')) {
+        base.pop_back();
+    }
+    std::wstring sep = (!base.empty() && base.back() == L'\\') ? L"" : L"\\";
+    return base + sep + kUninstallerExeName;
+}
+
+bool SaveUninstallManifestForTarget(const std::wstring& targetDir,
+                                    const std::vector<BackupPair>& priorBackups,
+                                    const std::vector<BackupPair>& newBackups,
+                                    const std::vector<std::wstring>& priorShortcuts,
+                                    const std::vector<std::wstring>& newShortcuts,
+                                    const std::vector<std::wstring>& priorShortcutDirs,
+                                    const std::vector<std::wstring>& newShortcutDirs,
+                                    std::wstring& outError) {
+    UninstallManifest um;
+    um.files.reserve(g_app.archive.entries().size());
+    for (const AbpkEntry& e : g_app.archive.entries()) {
+        if (_wcsicmp(e.relPathWide.c_str(), kUninstallerExeName) == 0) continue;
+        um.files.push_back(e.relPathWide);
+    }
+
+    std::wstring base = targetDir;
+    while (base.size() > 3 && (base.back() == L'\\' || base.back() == L'/')) {
+        base.pop_back();
+    }
+    std::wstring sep = (!base.empty() && base.back() == L'\\') ? L"" : L"\\";
+
+    for (const BackupPair& bp : priorBackups) {
+        std::wstring bakFull = base + sep + bp.relBackupPath;
+        std::wstring origFull = base + sep + bp.relOrigPath;
+        DWORD bakAttr = GetFileAttributesW(bakFull.c_str());
+        DWORD origAttr = GetFileAttributesW(origFull.c_str());
+        if (bakAttr != INVALID_FILE_ATTRIBUTES && (bakAttr & FILE_ATTRIBUTE_DIRECTORY) == 0 &&
+            origAttr == INVALID_FILE_ATTRIBUTES) {
+            um.backups.push_back(bp);
+        }
+    }
+    for (const BackupPair& bp : newBackups) {
+        um.backups.push_back(bp);
+    }
+
+    for (const std::wstring& sc : priorShortcuts) {
+        if (GetFileAttributesW(sc.c_str()) != INVALID_FILE_ATTRIBUTES) {
+            um.shortcuts.push_back(sc);
+        }
+    }
+    for (const std::wstring& sc : newShortcuts) {
+        um.shortcuts.push_back(sc);
+    }
+    for (const std::wstring& d : priorShortcutDirs) {
+        um.shortcutDirs.push_back(d);
+    }
+    for (const std::wstring& d : newShortcutDirs) {
+        um.shortcutDirs.push_back(d);
+    }
+
+    return WriteUninstallManifestToExe(GetUninstallerExePath(targetDir), um, outError);
+}
+
 void StartExtraction() {
     if (g_app.extractRunning) return;
     if (g_app.extractThread.joinable()) g_app.extractThread.join();
@@ -510,7 +593,25 @@ void StartExtraction() {
     g_app.extractRunning = true;
     g_app.extractSuccess = false;
     g_app.debuggerFound = false;
-    g_app.debuggerDeleted = false;
+    g_app.debuggerBackedUp = false;
+    g_app.debuggerBackups.clear();
+    g_app.priorBackups.clear();
+    g_app.priorShortcuts.clear();
+    g_app.priorShortcutDirs.clear();
+    g_app.createdShortcuts.clear();
+    g_app.createdShortcutDirs.clear();
+    g_app.uninstallerReady = false;
+
+    // If re-installing over an existing patch, preserve prior backup/shortcut records.
+    {
+        UninstallManifest prevManifest;
+        std::wstring prevErr;
+        if (ReadUninstallManifestFromExe(GetUninstallerExePath(g_app.finalTargetDir), prevManifest, prevErr)) {
+            g_app.priorBackups = std::move(prevManifest.backups);
+            g_app.priorShortcuts = std::move(prevManifest.shortcuts);
+            g_app.priorShortcutDirs = std::move(prevManifest.shortcutDirs);
+        }
+    }
 
     SetWindowTextW(g_app.hInstTarget, (L"安装目录：" + g_app.finalTargetDir).c_str());
     SetWindowTextW(g_app.hInstCurrent, L"正在准备释放汉化补丁文件...");
@@ -565,12 +666,15 @@ void UpdateFinishSummary() {
     }
 
     if (g_app.debuggerFound) {
-        summary += g_app.debuggerDeleted
-            ? L"调试文件处理：已删除可能冲突的 SiglusDebugger3.dll。\r\n"
+        summary += g_app.debuggerBackedUp
+            ? L"调试文件处理：已将可能冲突的 SiglusDebugger3.dll 备份并重命名为 .bak 文件。\r\n"
             : L"调试文件处理：已保留原目录中的 SiglusDebugger3.dll。\r\n";
     }
 
     summary += L"\r\n您可以通过桌面的快捷方式或游戏目录内的 GameLauncher.exe 启动汉化版游戏。";
+    if (g_app.uninstallerReady) {
+        summary += L"\r\n如需卸载汉化补丁，可运行游戏目录内的 Uninstall_CHS.exe。";
+    }
     SetWindowTextW(g_app.hFinBody, summary.c_str());
 }
 
@@ -710,12 +814,15 @@ void HandleNextClick() {
 
         g_app.desktopShortcutCreated = false;
         g_app.startMenuShortcutCreated = false;
+        g_app.createdShortcuts.clear();
+        g_app.createdShortcutDirs.clear();
         std::wstring errors;
 
         if (makeDesktop) {
             std::wstring created, err;
             if (CreateDesktopGameShortcut(g_app.finalTargetDir, created, err)) {
                 g_app.desktopShortcutCreated = true;
+                g_app.createdShortcuts.push_back(created);
             } else {
                 errors += L"创建桌面快捷方式失败：" + err + L"\n";
             }
@@ -724,10 +831,37 @@ void HandleNextClick() {
             std::wstring created, err;
             if (CreateStartMenuGameShortcut(g_app.finalTargetDir, created, err)) {
                 g_app.startMenuShortcutCreated = true;
+                g_app.createdShortcuts.push_back(created);
+                size_t slash = created.find_last_of(L"\\/");
+                if (slash != std::wstring::npos) {
+                    g_app.createdShortcutDirs.push_back(created.substr(0, slash));
+                }
             } else {
                 errors += L"创建开始菜单快捷方式失败：" + err + L"\n";
             }
+
+            if (g_app.uninstallerReady) {
+                std::wstring uninstLnk, uninstFolder, uninstErr;
+                if (CreateStartMenuUninstallShortcut(g_app.finalTargetDir, uninstLnk, uninstFolder, uninstErr)) {
+                    g_app.createdShortcuts.push_back(uninstLnk);
+                    g_app.createdShortcutDirs.push_back(uninstFolder);
+                }
+            }
         }
+
+        if (g_app.uninstallerReady && !g_app.createdShortcuts.empty()) {
+            std::wstring manifestErr;
+            SaveUninstallManifestForTarget(
+                g_app.finalTargetDir,
+                g_app.priorBackups,
+                g_app.debuggerBackups,
+                g_app.priorShortcuts,
+                g_app.createdShortcuts,
+                g_app.priorShortcutDirs,
+                g_app.createdShortcutDirs,
+                manifestErr);
+        }
+
         if (!errors.empty()) {
             MessageBoxW(g_app.hWnd, errors.c_str(), L"快捷方式创建提示", MB_OK | MB_ICONWARNING);
         }
@@ -1423,36 +1557,63 @@ LRESULT CALLBACK WizardWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
         SetWindowTextW(g_app.hInstCurrent, L"补丁文件已全部释放完成，正在检查环境...");
         AppendInstallLog(L"全部 " + std::to_wstring(g_app.archive.entries().size()) + L" 个文件已成功释放并校验通过。");
 
-        // Requirement 4: check for SiglusDebugger3.dll and prompt with exact required wording.
+        // Check for SiglusDebugger3.dll and offer to back up & remove (rename) it.
         std::vector<std::wstring> dbgFiles = FindSiglusDebuggerFiles(g_app.finalTargetDir);
         if (!dbgFiles.empty()) {
             g_app.debuggerFound = true;
             AppendInstallLog(L"检测到调试文件：SiglusDebugger3.dll");
             int ans = MessageBoxW(
                 hwnd,
-                L"当前原版游戏文件夹内存在可能影响游戏启动的调试文件（SiglusDebugger3.dll），是否将其删除？",
+                L"当前原版游戏文件夹内存在可能影响游戏启动的调试文件（SiglusDebugger3.dll）。\n\n"
+                L"是否将其备份并删除（重命名为 SiglusDebugger3.dll.bak）？",
                 kAppTitle,
                 MB_YESNO | MB_ICONWARNING | MB_SETFOREGROUND);
             if (ans == IDYES) {
-                bool allDeleted = true;
+                bool allBackedUp = true;
                 for (const std::wstring& p : dbgFiles) {
-                    uint32_t delErr = 0;
-                    if (DeleteFileForce(p, &delErr)) {
-                        AppendInstallLog(L"已删除：" + p);
+                    std::wstring backupPath;
+                    uint32_t moveErr = 0;
+                    if (BackupAndRemoveFile(p, backupPath, &moveErr)) {
+                        AppendInstallLog(L"已备份并移除：" + p + L" -> " + backupPath);
+                        g_app.debuggerBackups.push_back(BackupPair{
+                            MakeRelativeToBase(g_app.finalTargetDir, p),
+                            MakeRelativeToBase(g_app.finalTargetDir, backupPath)
+                        });
                     } else {
-                        allDeleted = false;
-                        AppendInstallLog(L"删除失败（错误 " + std::to_wstring(delErr) + L"）：" + p);
+                        allBackedUp = false;
+                        AppendInstallLog(L"备份并重命名失败（错误 " + std::to_wstring(moveErr) + L"）：" + p);
                         MessageBoxW(hwnd,
-                                    (L"未能删除文件：\n" + p + L"\n请稍后手动将其删除。").c_str(),
+                                    (L"未能备份并重命名文件：\n" + p + L"\n请稍后手动将其重命名或移出目录。").c_str(),
                                     kAppTitle, MB_OK | MB_ICONWARNING);
                     }
                 }
-                g_app.debuggerDeleted = allDeleted;
+                g_app.debuggerBackedUp = allBackedUp;
             } else {
                 AppendInstallLog(L"用户选择保留 SiglusDebugger3.dll。");
             }
         } else {
             AppendInstallLog(L"未发现冲突的 SiglusDebugger3.dll，环境检测正常。");
+        }
+
+        // Write uninstall manifest into Uninstall_CHS.exe and register uninstaller.
+        {
+            std::wstring manifestErr;
+            if (SaveUninstallManifestForTarget(
+                    g_app.finalTargetDir,
+                    g_app.priorBackups,
+                    g_app.debuggerBackups,
+                    g_app.priorShortcuts,
+                    g_app.createdShortcuts,
+                    g_app.priorShortcutDirs,
+                    g_app.createdShortcutDirs,
+                    manifestErr)) {
+                g_app.uninstallerReady = true;
+                std::wstring uninstExe = GetUninstallerExePath(g_app.finalTargetDir);
+                RegisterPatchUninstallerInRegistry(g_app.finalTargetDir, uninstExe, g_app.archive.totalRawBytes());
+                AppendInstallLog(L"已配置汉化补丁卸载程序：" + uninstExe);
+            } else {
+                AppendInstallLog(L"[警告] 写入卸载程序清单失败：" + manifestErr);
+            }
         }
 
         SwitchPage(PAGE_SHORTCUTS);
@@ -1523,8 +1684,41 @@ int TryRunSelfTest(const std::wstring& exePath, int argc, wchar_t** argv) {
 
     if (mode == L"--self-test-extract" && argc >= 3) {
         std::wstring target = NormalizeSelectedGameDir(argv[2]);
+        bool backupDebugger = false;
+        for (int i = 3; i < argc; ++i) {
+            if (wcscmp(argv[i], L"--backup-debugger") == 0) {
+                backupDebugger = true;
+            }
+        }
+
+        UninstallManifest prevManifest;
+        std::wstring prevErr;
+        std::vector<BackupPair> priorBackups;
+        if (ReadUninstallManifestFromExe(GetUninstallerExePath(target), prevManifest, prevErr)) {
+            priorBackups = std::move(prevManifest.backups);
+        }
+
         if (!g_app.archive.extractAll(target, nullptr, nullptr, err)) {
             return 5;
+        }
+
+        std::vector<BackupPair> newBackups;
+        if (backupDebugger) {
+            std::vector<std::wstring> dbgFiles = FindSiglusDebuggerFiles(target);
+            for (const std::wstring& p : dbgFiles) {
+                std::wstring bakPath;
+                if (BackupAndRemoveFile(p, bakPath)) {
+                    newBackups.push_back(BackupPair{
+                        MakeRelativeToBase(target, p),
+                        MakeRelativeToBase(target, bakPath)
+                    });
+                }
+            }
+        }
+
+        std::wstring manifestErr;
+        if (!SaveUninstallManifestForTarget(target, priorBackups, newBackups, {}, {}, {}, {}, manifestErr)) {
+            return 7;
         }
         return 0;
     }

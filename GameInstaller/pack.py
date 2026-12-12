@@ -26,6 +26,8 @@ PRECOMPRESSED_EXTS = {
     ".zip", ".7z", ".rar", ".gz", ".xz", ".bz2", ".zst",
 }
 
+UNINSTALLER_REL_PATH = "Uninstall_CHS.exe"
+
 REQUIRED_REL_PATHS = [
     "GameLauncher.exe",
     "1st_beat/SiglusMovieFF.resources.txt",
@@ -54,17 +56,30 @@ def compress_raw_deflate(data: bytes, level: int = 6) -> bytes:
     return co.compress(data) + co.flush()
 
 
-def pack_installer(stub_path: Path, binary_dir: Path, output_path: Path, level: int = 6) -> None:
+def pack_installer(
+    stub_path: Path,
+    uninstaller_path: Path,
+    binary_dir: Path,
+    output_path: Path,
+    level: int = 6,
+) -> None:
     t0 = time.time()
 
     if not stub_path.is_file():
         raise FileNotFoundError(f"Stub executable not found: {stub_path}")
+    if not uninstaller_path.is_file():
+        raise FileNotFoundError(f"Uninstaller executable not found: {uninstaller_path}")
     if not binary_dir.is_dir():
         raise FileNotFoundError(f"Binary directory not found: {binary_dir}")
 
     files = collect_files(binary_dir)
     if not files:
         raise RuntimeError(f"Binary directory is empty: {binary_dir}")
+
+    # Inject built uninstaller into the packed archive as Uninstall_CHS.exe
+    files = [(rel, p) for rel, p in files if rel.lower() != UNINSTALLER_REL_PATH.lower()]
+    files.append((UNINSTALLER_REL_PATH, uninstaller_path))
+    files.sort(key=lambda x: x[0].lower())
 
     rel_lower = {rel.lower() for rel, _ in files}
     missing_req = [req for req in REQUIRED_REL_PATHS if req.lower() not in rel_lower]
@@ -87,7 +102,8 @@ def pack_installer(stub_path: Path, binary_dir: Path, output_path: Path, level: 
     deflated_count = 0
 
     print(f"[pack] Stub:   {stub_path} ({payload_offset / 1024:.1f} KB)")
-    print(f"[pack] Source: {binary_dir} ({len(files)} files)")
+    print(f"[pack] Uninst: {uninstaller_path} ({uninstaller_path.stat().st_size / 1024:.1f} KB)")
+    print(f"[pack] Source: {binary_dir} ({len(files)} files incl. {UNINSTALLER_REL_PATH})")
     print(f"[pack] Output: {output_path}")
 
     with open(tmp_path, "wb") as out:
@@ -187,6 +203,7 @@ def main() -> int:
 
     parser = argparse.ArgumentParser(description="Pack Angel Beats! -1st beat- CHS Installer SFX.")
     parser.add_argument("--stub", type=Path, default=script_dir / "build" / "stub.exe")
+    parser.add_argument("--uninstaller", type=Path, default=script_dir / "build" / "uninstaller.exe")
     parser.add_argument("--binary", type=Path, default=repo_root / "binary")
     parser.add_argument(
         "--output",
@@ -197,7 +214,7 @@ def main() -> int:
     args = parser.parse_args()
 
     try:
-        pack_installer(args.stub, args.binary, args.output, level=args.level)
+        pack_installer(args.stub, args.uninstaller, args.binary, args.output, level=args.level)
         return 0
     except Exception as exc:
         print(f"[pack] ERROR: {exc}", file=sys.stderr)

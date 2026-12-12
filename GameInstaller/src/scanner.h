@@ -49,6 +49,11 @@ void ScanForGameDirs(
 // Locate SiglusDebugger3.dll inside the target game directory (both root and 1st_beat).
 std::vector<std::wstring> FindSiglusDebuggerFiles(const std::wstring& targetRootDir);
 
+// Backup and remove a file by renaming it to "<path>.bak" (or ".bak.1", ".bak.2", ... if occupied).
+bool BackupAndRemoveFile(const std::wstring& path,
+                         std::wstring& outBackupPath,
+                         uint32_t* outWinErr = nullptr);
+
 // Remove a file, clearing read-only/hidden attributes first if needed.
 bool DeleteFileForce(const std::wstring& path, uint32_t* outWinErr = nullptr);
 

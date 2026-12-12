@@ -464,6 +464,46 @@ std::vector<std::wstring> FindSiglusDebuggerFiles(const std::wstring& targetRoot
     return found;
 }
 
+bool BackupAndRemoveFile(const std::wstring& path,
+                         std::wstring& outBackupPath,
+                         uint32_t* outWinErr) {
+    outBackupPath.clear();
+
+    DWORD attrs = GetFileAttributesW(path.c_str());
+    if (attrs == INVALID_FILE_ATTRIBUTES) {
+        if (outWinErr) *outWinErr = static_cast<uint32_t>(GetLastError());
+        return false;
+    }
+    if (attrs & (FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM)) {
+        SetFileAttributesW(path.c_str(), FILE_ATTRIBUTE_NORMAL);
+    }
+
+    std::wstring candidate = path + L".bak";
+    if (GetFileAttributesW(candidate.c_str()) != INVALID_FILE_ATTRIBUTES) {
+        bool foundSlot = false;
+        for (int i = 1; i <= 999; ++i) {
+            std::wstring alt = path + L".bak." + std::to_wstring(i);
+            if (GetFileAttributesW(alt.c_str()) == INVALID_FILE_ATTRIBUTES) {
+                candidate = std::move(alt);
+                foundSlot = true;
+                break;
+            }
+        }
+        if (!foundSlot) {
+            if (outWinErr) *outWinErr = ERROR_FILE_EXISTS;
+            return false;
+        }
+    }
+
+    if (MoveFileExW(path.c_str(), candidate.c_str(), MOVEFILE_WRITE_THROUGH)) {
+        outBackupPath = candidate;
+        if (outWinErr) *outWinErr = 0;
+        return true;
+    }
+    if (outWinErr) *outWinErr = static_cast<uint32_t>(GetLastError());
+    return false;
+}
+
 bool DeleteFileForce(const std::wstring& path, uint32_t* outWinErr) {
     DWORD attrs = GetFileAttributesW(path.c_str());
     if (attrs != INVALID_FILE_ATTRIBUTES) {

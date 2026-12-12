@@ -4,8 +4,8 @@
 
 ## 1. 技术方案
 
-- **安装向导本体（`stub.exe`）**：基于原生 Win32 C++17（MSVC 32 位，静态链接 `/MT`），零外部运行时依赖，兼容 Windows 7 / 8 / 10 / 11，支持高 DPI（`PerMonitorV2`）、ComCtl32 v6 视觉样式以及 UAC 管理员提权（支持向 `C:\Program Files (x86)\...` 等受保护目录安装）。
-- **单文件自解压封包（ABPK v1）**：由 `pack.py` 将仓库 `binary\` 目录下的全部汉化补丁文件封包并追加到 `stub.exe` 末尾，生成单个可执行安装包 `dist\AngelBeats_1st_beat_CHS_Setup.exe`。
+- **安装向导本体（`stub.exe`）与卸载程序本体（`uninstaller.exe`）**：均基于原生 Win32 C++17（MSVC 32 位，静态链接 `/MT`），零外部运行时依赖，兼容 Windows 7 / 8 / 10 / 11，支持高 DPI（`PerMonitorV2`）、ComCtl32 v6 视觉样式以及 UAC 管理员提权（支持向 `C:\Program Files (x86)\...` 等受保护目录安装与卸载）。
+- **单文件自解压封包（ABPK v1）**：由 `pack.py` 将仓库 `binary\` 目录下的全部汉化补丁文件连同 `build\uninstaller.exe`（以 `Uninstall_CHS.exe` 注入）封包并追加到 `stub.exe` 末尾，生成单个可执行安装包 `dist\AngelBeats_1st_beat_CHS_Setup.exe`。
   - 对 `.mp3` / `.mp4` / `.png` / `.jpg` / `.omv` 等已压缩媒体文件采用 **Store**（直存），避免重复压缩耗时；
   - 对 `.exe` / `.dll` / `.ttf` / `.g00` / `.recompile` / 文本等文件采用 **RFC 1951 Raw Deflate** 压缩（若压缩后体积未小于原始大小的 98% 则自动回退为 Store）；
   - 安装时直接从自身 EXE 尾部流式解压到目标游戏目录，不占用临时目录双倍磁盘空间，并逐文件校验 IEEE CRC32。
@@ -28,33 +28,46 @@
 4. **安装进度条界面**：
    - 后台线程流式释放 `binary\` 下的全部文件并覆盖同名旧文件（写入前自动清除只读/隐藏属性，若文件被正在运行的游戏占用则弹窗提示关闭后重试）；
    - 全部文件释放完成后，自动检查目标根目录及 `1st_beat\` 子目录中是否存在旧版调试文件 **`SiglusDebugger3.dll`**；若存在则弹窗提示：
-     > 当前原版游戏文件夹内存在可能影响游戏启动的调试文件（SiglusDebugger3.dll），是否将其删除？
-     
-     玩家选择【是】后自动将其强制删除（新版汉化补丁已升级至《anemoi》版 SiglusEngine，旧版调试文件会导致兼容性冲突）。
+     > 当前原版游戏文件夹内存在可能影响游戏启动的调试文件（SiglusDebugger3.dll）。是否将其备份并删除（重命名为 SiglusDebugger3.dll.bak）？
+
+     玩家选择【是】后自动将其重命名为 `SiglusDebugger3.dll.bak`（若 `.bak` 已存在则自动顺延为 `.bak.1`、`.bak.2`...），并在卸载清单中记录该备份映射，避免误删旧文件。
+   - 随后将本次安装释放的文件列表、调试文件备份映射以及快捷方式记录写入目标目录下的卸载程序 `Uninstall_CHS.exe` 尾部（ABUN v1 清单尾标），并注册 Windows「应用和功能」卸载项。
 5. **创建快捷方式界面**：
-   - 询问玩家是否创建桌面快捷方式与开始菜单快捷方式，快捷方式目标指向 `<安装目录>\GameLauncher.exe`。
+   - 询问玩家是否创建桌面快捷方式与开始菜单快捷方式；桌面快捷方式指向 `<安装目录>\GameLauncher.exe`，开始菜单同时创建启动器与 `Uninstall_CHS.exe` 卸载快捷方式，并同步更新卸载清单。
 6. **结束界面**：
-   - 汇总安装路径、快捷方式创建结果与调试文件处理状态，并提供「立即启动游戏启动器（GameLauncher.exe）」选项。
+   - 汇总安装路径、快捷方式创建结果、调试文件备份状态与卸载程序位置，并提供「立即启动游戏启动器（GameLauncher.exe）」选项。
+
+### 卸载程序向导步骤（`Uninstall_CHS.exe`）
+
+安装完成后，游戏根目录中会生成独立卸载程序 `Uninstall_CHS.exe`，按以下 3 步流程运行：
+
+1. **确认是否删除**：展示当前游戏目录及待移除补丁文件数，说明不会影响原版游戏文件，并提供「同时删除存档（一并删除 `1st_beat\savedata_recompile`）」选项（默认不勾选）。
+2. **删除流程**：读取内嵌安装清单，仅移除汉化补丁安装过程中释放的文件及补丁独有的空目录（如 `注释图片\`、`注释歌曲\`），若勾选删除存档则递归删除 `1st_beat\savedata_recompile`；同时恢复安装时重命名的 `SiglusDebugger3.dll.bak` 备份、移除补丁创建的快捷方式及卸载注册表项。
+3. **结束界面**：汇总文件移除、存档处理、备份恢复与快捷方式清理结果，点击「完成」关闭窗口后自动清理 `Uninstall_CHS.exe` 自身。
 
 ## 3. 目录与源码结构
 
 ```text
 GameInstaller/
-├─ installer.ico          # 安装程序与向导界面的多分辨率图标
-├─ build.bat              # 调用 MSVC (vswhere + vcvars32) 编译 build\stub.exe
-├─ pack.py                # 将 build\stub.exe 与 ..\binary 封包为单文件 SFX EXE
-├─ README.md              # 本说明文档
+├─ installer.ico             # 安装程序与卸载程序的共享多分辨率图标
+├─ build.bat                 # 调用 MSVC (vswhere + vcvars32) 编译 build\stub.exe 与 build\uninstaller.exe
+├─ pack.py                   # 将 build\stub.exe、build\uninstaller.exe 与 ..\binary 封包为单文件 SFX EXE
+├─ README.md                 # 本说明文档
 ├─ src/
-│  ├─ main.cpp            # Win32 6 步向导界面、消息调度、调试文件检测与流程控制
-│  ├─ archive.h / .cpp    # ABPK v1 尾挂归档解析与流式释放（含 CRC32 校验）
-│  ├─ inflate.h / .cpp    # 零依赖 RFC 1951 Raw Deflate 流式解压器与 CRC32 实现
-│  ├─ scanner.h / .cpp    # 3178 项资源清单校验、手动路径防呆、全盘多线程扫描、SiglusDebugger3.dll 检测
-│  ├─ shortcut.h / .cpp   # COM IShellLinkW 桌面 / 开始菜单快捷方式创建
-│  ├─ resource.h          # 资源 ID 定义
-│  ├─ installer.rc        # 图标、版本信息与内嵌 GPLv3 LICENSE 资源脚本
-│  └─ installer.manifest  # ComCtl32 v6、HighDPI (PerMonitorV2) 与 UAC 清单
-├─ build/                 # (已加入 .gitignore) 编译中间文件与 stub.exe
-└─ dist/                  # (已加入 .gitignore) 最终生成的单文件安装包
+│  ├─ main.cpp               # 安装程序 Win32 6 步向导界面、消息调度、调试文件备份与清单写入
+│  ├─ uninstaller.cpp        # 卸载程序 Win32 3 步向导界面（确认/删除流程/结束）、安全清理与自删除
+│  ├─ uninstall_manifest.h/.cpp # ABUN v1 卸载清单尾标读写与 Windows 卸载注册表管理
+│  ├─ archive.h / .cpp       # ABPK v1 尾挂归档解析与流式释放（含 CRC32 校验）
+│  ├─ inflate.h / .cpp       # 零依赖 RFC 1951 Raw Deflate 流式解压器与 CRC32 实现
+│  ├─ scanner.h / .cpp       # 3178 项资源清单校验、手动路径防呆、全盘多线程扫描、SiglusDebugger3.dll 备份重命名
+│  ├─ shortcut.h / .cpp      # COM IShellLinkW 桌面 / 开始菜单（含卸载）快捷方式创建
+│  ├─ resource.h             # 资源 ID 定义
+│  ├─ installer.rc           # 安装程序图标、版本信息与内嵌 GPLv3 LICENSE 资源脚本
+│  ├─ installer.manifest     # 安装程序 ComCtl32 v6、HighDPI (PerMonitorV2) 与 UAC 清单
+│  ├─ uninstaller.rc         # 卸载程序图标与版本信息资源脚本
+│  └─ uninstaller.manifest   # 卸载程序 ComCtl32 v6、HighDPI (PerMonitorV2) 与 UAC 清单
+├─ build/                    # (已加入 .gitignore) 编译中间文件、stub.exe 与 uninstaller.exe
+└─ dist/                     # (已加入 .gitignore) 最终生成的单文件安装包
 ```
 
 ## 4. ABPK v1 自解压封包格式
@@ -112,8 +125,15 @@ GameInstaller\dist\AngelBeats_1st_beat_CHS_Setup.exe
 python GameInstaller\pack.py
 ```
 
-`pack.py` 支持自定义参数：`--stub`、`--binary`、`--output`、`--level`（Deflate 压缩等级 1–9，默认 6）。
+`pack.py` 支持自定义参数：`--stub`、`--uninstaller`、`--binary`、`--output`、`--level`（Deflate 压缩等级 1–9，默认 6）。
 
 ## 6. 开源协议
 
 本安装程序源代码遵循项目根目录的 [GNU General Public License v3.0](../LICENSE) 开源协议。
+
+## 7. 修改记录
+
+- **2026-12-12**：
+  1. 将安装完成后检测到 `SiglusDebugger3.dll` 的处理方式由直接删除调整为「备份并删除」（重命名为 `SiglusDebugger3.dll.bak`，若已存在则自动顺延为 `.bak.1` 等），并在卸载清单中记录备份映射以便卸载时自动恢复。
+  2. 新增独立汉化补丁卸载程序 `Uninstall_CHS.exe`（由 `build.bat` 编译并通过 `pack.py` 打包进安装包，安装后写入内嵌 ABUN v1 安装清单并同步创建开始菜单卸载快捷方式与 Windows 卸载注册表项）：
+     - 界面流程为：**确认是否删除**（含「同时删除存档」可选项，勾选后一并删除 `1st_beat\savedata_recompile`）→ **删除流程**（严格依据安装清单仅移除汉化补丁释放的文件、补丁独有空目录、快捷方式并恢复备份文件，不改动原版游戏文件）→ **结束界面**（关闭后自动清理卸载程序自身）。
