@@ -102,3 +102,5 @@
 #define @那首 64
 #define @TRUTH 65
 #define @青云 66
+#define @somebody 67
+#define @DCT状态 68
