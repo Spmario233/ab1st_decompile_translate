@@ -542,13 +542,14 @@ bool SaveUninstallManifestForTarget(const std::wstring& targetDir,
                                     const std::vector<std::wstring>& newShortcutDirs,
                                     std::wstring& outError) {
     UninstallManifest um;
-    um.files.reserve(g_app.archive.entries().size() + 1);
+    um.files.reserve(g_app.archive.entries().size() + 2);
     for (const AbpkEntry& e : g_app.archive.entries()) {
         if (_wcsicmp(e.relPathWide.c_str(), kUninstallerExeName) == 0) continue;
         um.files.push_back(e.relPathWide);
     }
     // Include GameLauncher runtime config file so uninstall removes it cleanly.
     um.files.push_back(L"glconfig.ini");
+    um.files.push_back(L"1st_beat\\SiglusMovieFF.log");
 
     std::wstring base = targetDir;
     while (base.size() > 3 && (base.back() == L'\\' || base.back() == L'/')) {

@@ -134,6 +134,11 @@ python GameInstaller\pack.py
 
 ## 7. 修改记录
 
+- **2026-12-14**：
+  1. 将 `1st_beat\SiglusMovieFF.log` 加入到默认的卸载文件清单。
+- **2026-12-13**：
+  1. 修复卸载程序 `Uninstall_CHS.exe` 从确认页切换至卸载进度页时界面错乱（左侧蓝底侧边栏残留与进度页控件重叠、进度条刷新滞后）的问题：切换页面前先初始化进度页控件文本，改用 `RedrawWindow(..., RDW_INVALIDATE | RDW_ERASE | RDW_UPDATENOW | RDW_ALLCHILDREN)` 同步完成页面重绘后再启动后台卸载线程；为 `OnPaint` 增加双缓冲并拦截 `WM_ERASEBKGND` 消除闪烁与局部擦除残影；对后台线程的 `WM_APP_UNINST_PROGRESS` 投递进行约 33ms 限流，并修正进度条即时更新。
+  2. 为确认页「开始卸载 >」按钮增加二次确认对话框（`您确定要卸载《Angel Beats! -1st beat-》简体中文汉化补丁吗？`，默认按钮为「否」；若勾选了「同时删除存档」则额外以警告图标提醒存档将被永久删除），防止误触直接开始卸载。
 - **2026-12-12（更新 3）**：
   1. 规避 Windows 11 开始菜单自动隐藏“卸载”快捷方式并拍平单项目二级文件夹的行为：将开始菜单卸载快捷方式更名为 `移除 Angel Beats! -1st beat- 简体中文汉化补丁.lnk`，为其写入独立的 `System.AppUserModel.ID` 与 `System.AppUserModel.ExcludedFromLauncher = 0`，并在重装时自动清理旧版 `卸载 ...lnk`。
 - **2026-12-12（更新 2）**：

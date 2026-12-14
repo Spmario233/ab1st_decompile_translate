@@ -664,6 +664,22 @@ void UpdateFinishSummary() {
     }
 }
 
+void SetProgressPosImmediate(HWND hProg, int permille) {
+    if (!hProg) return;
+    if (permille <= 0) {
+        SendMessageW(hProg, PBM_SETPOS, 0, 0);
+    } else if (permille >= 1000) {
+        SendMessageW(hProg, PBM_SETRANGE32, 0, 1001);
+        SendMessageW(hProg, PBM_SETPOS, 1001, 0);
+        SendMessageW(hProg, PBM_SETPOS, 1000, 0);
+        SendMessageW(hProg, PBM_SETRANGE32, 0, 1000);
+        SendMessageW(hProg, PBM_SETPOS, 1000, 0);
+    } else {
+        SendMessageW(hProg, PBM_SETPOS, permille + 1, 0);
+        SendMessageW(hProg, PBM_SETPOS, permille, 0);
+    }
+}
+
 void StartUninstall() {
     if (g_app.running) return;
     if (g_app.workThread.joinable()) g_app.workThread.join();
@@ -680,7 +696,10 @@ void StartUninstall() {
     SendMessageW(g_app.hUnProg, PBM_SETPOS, 0, 0);
     SetWindowTextW(g_app.hUnLog, L"");
 
-    UpdateNavigationButtons();
+    // Switch page and synchronously repaint the header/background/controls
+    // before spawning the worker thread so queued progress messages cannot
+    // starve the initial WM_PAINT transition from the sidebar page.
+    SwitchPage(PAGE_UNINSTALLING);
 
     HWND hwnd = g_app.hWnd;
     std::wstring targetDir = g_app.targetDir;
@@ -688,12 +707,20 @@ void StartUninstall() {
     bool delSave = g_app.deleteSaveData;
 
     g_app.workThread = std::thread([hwnd, targetDir, manifest, delSave]() {
+        ULONGLONG lastProgTick = 0;
+        const size_t fileCount = manifest.files.size();
         UninstallResult res = ExecuteUninstallCore(
             targetDir,
             manifest,
             delSave,
             true,
-            [hwnd](size_t done, size_t total, const std::wstring& cur) {
+            [hwnd, &lastProgTick, fileCount](size_t done, size_t total, const std::wstring& cur) {
+                ULONGLONG now = GetTickCount64();
+                bool forcePost = (done == 0 || done >= fileCount || done >= total || cur.empty());
+                if (!forcePost && lastProgTick != 0 && (now - lastProgTick) < 33) {
+                    return;
+                }
+                lastProgTick = now;
                 auto* msg = new ProgressMsg{done, total, cur};
                 PostMessageW(hwnd, WM_APP_UNINST_PROGRESS, 0, reinterpret_cast<LPARAM>(msg));
             },
@@ -753,13 +780,25 @@ void SwitchPage(PageIndex newPage) {
     }
 
     UpdateNavigationButtons();
-    InvalidateRect(g_app.hWnd, nullptr, TRUE);
+    RedrawWindow(g_app.hWnd, nullptr, nullptr,
+                 RDW_INVALIDATE | RDW_ERASE | RDW_UPDATENOW | RDW_ALLCHILDREN);
 }
 
 void HandleNextClick() {
     if (g_app.page == PAGE_CONFIRM) {
-        g_app.deleteSaveData = (SendMessageW(g_app.hConfDelSave, BM_GETCHECK, 0, 0) == BST_CHECKED);
-        SwitchPage(PAGE_UNINSTALLING);
+        bool delSave = (SendMessageW(g_app.hConfDelSave, BM_GETCHECK, 0, 0) == BST_CHECKED);
+        std::wstring confirmMsg = L"您确定要卸载《Angel Beats! -1st beat-》简体中文汉化补丁吗？";
+        if (delSave) {
+            confirmMsg +=
+                L"\n\n注意：您已勾选“同时删除存档”，卸载时将永久删除 1st_beat\\savedata_recompile 目录下的全部汉化版存档，此操作不可恢复。";
+        }
+        UINT flags = MB_YESNO | MB_DEFBUTTON2 | (delSave ? MB_ICONWARNING : MB_ICONQUESTION);
+        int ans = MessageBoxW(g_app.hWnd, confirmMsg.c_str(), kAppTitle, flags);
+        if (ans != IDYES) {
+            return;
+        }
+
+        g_app.deleteSaveData = delSave;
         StartUninstall();
     } else if (g_app.page == PAGE_FINISH) {
         DestroyWindow(g_app.hWnd);
@@ -984,26 +1023,46 @@ void OnPaint(HWND hwnd) {
     GetClientRect(hwnd, &cr);
     int cw = cr.right;
     int ch = cr.bottom;
+    if (cw <= 0 || ch <= 0) {
+        EndPaint(hwnd, &ps);
+        return;
+    }
+
+    HDC memDc = CreateCompatibleDC(hdc);
+    HBITMAP memBmp = memDc ? CreateCompatibleBitmap(hdc, cw, ch) : nullptr;
+    HGDIOBJ oldBmp = (memDc && memBmp) ? SelectObject(memDc, memBmp) : nullptr;
+    HDC drawDc = (memDc && memBmp) ? memDc : hdc;
+
     int footerTop = ch - g_app.S(kFooterH);
 
     RECT rcFooter = {0, footerTop, cw, ch};
-    FillRect(hdc, &rcFooter, g_app.brushFooter);
+    FillRect(drawDc, &rcFooter, g_app.brushFooter);
     HPEN sepPen = CreatePen(PS_SOLID, 1, RGB(214, 220, 228));
-    HGDIOBJ oldPen = SelectObject(hdc, sepPen);
-    MoveToEx(hdc, 0, footerTop, nullptr);
-    LineTo(hdc, cw, footerTop);
-    SelectObject(hdc, oldPen);
+    HGDIOBJ oldPen = SelectObject(drawDc, sepPen);
+    MoveToEx(drawDc, 0, footerTop, nullptr);
+    LineTo(drawDc, cw, footerTop);
+    SelectObject(drawDc, oldPen);
     DeleteObject(sepPen);
 
     if (g_app.page == PAGE_CONFIRM || g_app.page == PAGE_FINISH) {
         RECT rcRight = {g_app.S(kSidebarW), 0, cw, footerTop};
-        FillRect(hdc, &rcRight, g_app.brushWhite);
-        PaintSidebar(hdc, footerTop);
+        FillRect(drawDc, &rcRight, g_app.brushWhite);
+        PaintSidebar(drawDc, footerTop);
     } else {
         RECT rcBody = {0, g_app.S(kHeaderH), cw, footerTop};
-        FillRect(hdc, &rcBody, g_app.brushBg);
-        PaintHeaderBanner(hdc, cw, L"正在卸载汉化补丁",
+        FillRect(drawDc, &rcBody, g_app.brushBg);
+        PaintHeaderBanner(drawDc, cw, L"正在卸载汉化补丁",
                           L"正在移除汉化补丁安装过程中释放的文件，请稍候...");
+    }
+
+    if (memDc && memBmp) {
+        BitBlt(hdc, 0, 0, cw, ch, memDc, 0, 0, SRCCOPY);
+        SelectObject(memDc, oldBmp);
+        DeleteObject(memBmp);
+        DeleteDC(memDc);
+    } else {
+        if (memBmp) DeleteObject(memBmp);
+        if (memDc) DeleteDC(memDc);
     }
 
     EndPaint(hwnd, &ps);
@@ -1011,6 +1070,9 @@ void OnPaint(HWND hwnd) {
 
 LRESULT CALLBACK UninstallerWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     switch (msg) {
+    case WM_ERASEBKGND:
+        return 1;
+
     case WM_PAINT:
         OnPaint(hwnd);
         return 0;
@@ -1079,7 +1141,7 @@ LRESULT CALLBACK UninstallerWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
 
     case WM_APP_UNINST_PROGRESS: {
         std::unique_ptr<ProgressMsg> p(reinterpret_cast<ProgressMsg*>(lParam));
-        if (p) {
+        if (p && g_app.page == PAGE_UNINSTALLING) {
             int permille = 0;
             double pct = 0.0;
             if (p->totalItems > 0) {
@@ -1087,10 +1149,11 @@ LRESULT CALLBACK UninstallerWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
                 if (pct > 100.0) pct = 100.0;
                 permille = static_cast<int>(pct * 10.0 + 0.5);
             }
-            SendMessageW(g_app.hUnProg, PBM_SETPOS, permille, 0);
+            SetProgressPosImmediate(g_app.hUnProg, permille);
 
             if (!p->currentItem.empty()) {
-                std::wstring cur = L"正在移除 ( " + std::to_wstring(p->doneItems + 1) + L" / " +
+                size_t dispIdx = (p->doneItems < p->totalItems) ? (p->doneItems + 1) : p->totalItems;
+                std::wstring cur = L"正在移除 ( " + std::to_wstring(dispIdx) + L" / " +
                                    std::to_wstring(p->totalItems) + L" )：" + p->currentItem;
                 SetWindowTextW(g_app.hUnCurrent, cur.c_str());
             } else {
@@ -1138,7 +1201,7 @@ LRESULT CALLBACK UninstallerWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
             g_app.result = *r;
         }
         g_app.scheduleSelfDelete = !g_app.result.aborted;
-        SendMessageW(g_app.hUnProg, PBM_SETPOS, 1000, 0);
+        SetProgressPosImmediate(g_app.hUnProg, 1000);
         SwitchPage(PAGE_FINISH);
         return 0;
     }
