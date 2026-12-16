@@ -104,3 +104,5 @@
 #define @青云 66
 #define @somebody 67
 #define @DCT状态 68
+#define @维也纳香肠 69
+#define @火腿煎蛋 70
