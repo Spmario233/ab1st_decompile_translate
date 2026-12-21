@@ -35,3 +35,4 @@ SiglusEngine/SiglusEngine_CHS_RECOMPILE.exe
 /GameInstaller/build
 /GameInstaller/dist
 /GameInstaller/__pycache__
+GameLauncher/glconfig.ini

@@ -270,15 +270,13 @@ std::wstring FormatMB(uint64_t bytes) {
 std::wstring LoadLicenseTextFromResource(HINSTANCE hInst) {
     std::wstring header =
         L"《Angel Beats! -1st beat-》简体中文重编译汉化补丁\r\n"
-        L"本项目自身原创的程序与文本基于 MIT + NO CLAUDE License（MITNC-1.0）协议发布（https://github.com/the-shop/mitnc）。\r\n"
-        L"除协议第 2 条定义的受排除方外，您可在遵循该许可证的前提下自由使用、修改与二次分发。\r\n"
+        L"本项目自身原创的程序与文本基于 MIT + NO CLAUDE License（MITNC-1.0）协议发布。\r\n除协议第二条定义的受排除方外，您可在遵循该许可证的前提下自由使用、修改与二次分发。\r\n（https://github.com/the-shop/mitnc）\r\n"
         L"\r\n"
-        L"[第三方组件声明：FFmpeg / GNU LGPLv3]\r\n"
+        L"【第三方组件声明：FFmpeg / GNU LGPLv3】\r\n"
         L"本补丁的 1st_beat\\SiglusMovieFF.dll 动态链接并随包分发未修改的 FFmpeg win32 共享库\r\n"
         L"（avcodec-61.dll / avformat-61.dll / avutil-59.dll / swscale-8.dll / swresample-5.dll），\r\n"
-        L"版本：N-118312-g66e9888bf4-ffmpeg-windows-build-helpers（commit 66e9888bf4，构建脚本：kusaanko/FFmpeg-Auto-Build）。\r\n"
-        L"FFmpeg Copyright (c) 2000-2025 the FFmpeg developers，独立遵循 GNU LGPLv3 协议（不受 MITNC-1.0 附加条款限制）。\r\n"
-        L"对应源码获取方式与编译配置详见安装后的 THIRD_PARTY_NOTICES.md，完整协议见 licenses\\LGPL-3.0.txt 与 licenses\\GPL-3.0.txt。\r\n"
+        L"FFmpeg Copyright (c) 2000-2025 the FFmpeg developers.\r\n\r\n"
+        L"上述组件独立遵循 GNU LGPLv3 协议（不受 MITNC-1.0 附加条款限制）。对应源码获取方式与编译配置详见安装后的 THIRD_PARTY_NOTICES.md，完整协议见 licenses 下的 LGPL-3.0.txt 与 GPL-3.0.txt。\r\n"
         L"------------------------------------------------------------------------\r\n\r\n";
 
     HRSRC hr = FindResourceW(hInst, MAKEINTRESOURCEW(IDR_LICENSE_TEXT), RT_RCDATA);

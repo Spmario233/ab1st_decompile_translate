@@ -58,28 +58,14 @@ ABOUT_TEXT = """《Angel Beats! -1st beat-》简体中文重编译汉化版
 外围辅助AI：DeepSeek、ChatGPT、Qwen-Image、Gemini
 """
 
-OLD_TRANSLATE_TEXT = """==================================================================== 
+OLD_TRANSLATE_TEXT = """====================================================================== 
 
-本汉化项目自身原创的程序和文本基于 MIT + NO CLAUDE License (MITNC-1.0)
-协议发布（https://github.com/the-shop/mitnc）。除协议第 2 条定义的受排除方
-（Anthropic, PBC 及其关联方与系统）外，您可在遵循该许可证的前提下自由使
-用、修改、二次分发或跨平台移植本汉化补丁，所有副本及衍生作品均须保留版权
-声明、许可声明与第 2 条条款。
+本汉化项目自身原创的程序和文本基于 MIT + NO CLAUDE License（MITNC-1.0）
+协议发布。除本协议第二条定义的受排除方（Anthropic,PBC及其关联方与系统）
+外，您可在遵循该许可证的前提下自由使用、修改、二次分发或跨平台移植本汉
+化补丁，所有副本及衍生作品均须保留版权声明、许可声明与第二条条款。
 
-第三方组件声明（FFmpeg / GNU LGPLv3）：
-本补丁的视频播放模块（1st_beat\\SiglusMovieFF.dll）动态链接并随包分发了
-FFmpeg 共享库（avcodec-61.dll、avformat-61.dll、avutil-59.dll、
-swscale-8.dll、swresample-5.dll），版本为：
-  N-118312-g66e9888bf4-ffmpeg-windows-build-helpers（commit 66e9888bf4）
-  libavcodec 61.31.100 / libavformat 61.9.106 / libavutil 59.55.100
-  swscale 8.13.100 / swresample 5.4.100
-FFmpeg Copyright (c) 2000-2025 the FFmpeg developers，独立适用 GNU
-LGPLv3 协议（不受 MITNC-1.0 附加限制约束）。对应源码与构建脚本
-（kusaanko/FFmpeg-Auto-Build）获取方式详见随包附带的
-THIRD_PARTY_NOTICES.md，完整协议文本见 licenses\\LGPL-3.0.txt 与
-licenses\\GPL-3.0.txt。
-
-==================================================================== 
+====================================================================== 
 
 旧版汉化制作人员名单（排名不分先后）：
 
@@ -102,7 +88,28 @@ hengxin、小小星法、王者凯旋、加拿大妹子、homeee9、无糖柠檬
 
 歌词翻译参考：Shika_zigaa、虎纹鲨鱼子
 
-==================================================================== 
+====================================================================== 
+
+【第三方组件声明（FFmpeg, 基于 GNU LGPLv3发布）】
+
+本补丁的视频播放模块（1st_beat\\SiglusMovieFF.dll）动态链接并随包分发了
+FFmpeg 共享库，版本为：
+
+  libavcodec 61.31.100
+  libavformat 61.9.106
+  libavutil 59.55.100
+  swscale 8.13.100
+  swresample 5.4.100
+
+FFmpeg Copyright (c) 2000-2025 the FFmpeg developers.
+
+上述部分独立适用GNU LGPLv3协议（不受MITNC-1.0附加限制约束）。
+
+对应源码与构建脚本（kusaanko/FFmpeg-Auto-Build）获取方式详见
+随包附带的THIRD_PARTY_NOTICES.md。
+完整协议文本见licenses\\LGPL-3.0.txt与licenses\\GPL-3.0.txt。
+
+====================================================================== 
 
 """
 
