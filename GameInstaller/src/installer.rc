@@ -21,7 +21,7 @@ BEGIN
             VALUE "FileDescription",  "Angel Beats! -1st beat- 简体中文汉化补丁安装程序"
             VALUE "FileVersion",      "1.0.0.0"
             VALUE "InternalName",     "AngelBeats_1st_beat_CHS_Setup"
-            VALUE "LegalCopyright",   "GNU General Public License v3.0"
+            VALUE "LegalCopyright",   "MIT + NO CLAUDE License (MITNC-1.0)"
             VALUE "OriginalFilename", "AngelBeats_1st_beat_CHS_Setup.exe"
             VALUE "ProductName",      "Angel Beats! -1st beat- 简体中文重编译汉化补丁"
             VALUE "ProductVersion",   "1.0.0.0"

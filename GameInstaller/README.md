@@ -15,7 +15,7 @@
 安装程序严格按照以下 6 步向导流程运行：
 
 1. **欢迎界面**：展示汉化补丁简介、安装前注意事项与图标。
-2. **许可协议界面**：内嵌项目根目录的完整 `LICENSE`（GNU GPLv3），需勾选同意协议后方可进入下一步。
+2. **许可协议界面**：内嵌项目根目录的完整 `LICENSE`（MITNC-1.0）及第三方 FFmpeg LGPLv3 许可与源码获取声明，需勾选同意协议后方可进入下一步。
 3. **选择原版游戏文件夹界面**：提供两个分支供玩家选择：
    - **自动搜索**（界面明确提醒全盘搜索耗时较长）：
      - 先读取注册表（`HKLM/HKCU\SOFTWARE\Key\AngelBeats!` 与 `VisualArt's\AngelBeats!`，兼容 32/64 位视图）与安装程序附近目录，再多线程并行扫描所有本地固定/可移动磁盘；
@@ -63,7 +63,7 @@ GameInstaller/
 │  ├─ scanner.h / .cpp       # 3178 项资源清单校验、手动路径防呆、全盘多线程扫描、SiglusDebugger3.dll 备份重命名
 │  ├─ shortcut.h / .cpp      # COM IShellLinkW 桌面 / 开始菜单（含卸载）快捷方式创建
 │  ├─ resource.h             # 资源 ID 定义
-│  ├─ installer.rc           # 安装程序图标、版本信息与内嵌 GPLv3 LICENSE 资源脚本
+│  ├─ installer.rc           # 安装程序图标、版本信息与内嵌 MITNC-1.0 LICENSE 资源脚本
 │  ├─ installer.manifest     # 安装程序 ComCtl32 v6、HighDPI (PerMonitorV2) 与 UAC 清单
 │  ├─ uninstaller.rc         # 卸载程序图标与版本信息资源脚本
 │  └─ uninstaller.manifest   # 卸载程序 ComCtl32 v6、HighDPI (PerMonitorV2) 与 UAC 清单
@@ -128,12 +128,15 @@ python GameInstaller\pack.py
 
 `pack.py` 支持自定义参数：`--stub`、`--uninstaller`、`--binary`、`--output`、`--level`（Deflate 压缩等级 1–9，默认 6）。
 
-## 6. 开源协议
+## 6. 许可协议
 
-本安装程序源代码遵循项目根目录的 [GNU General Public License v3.0](../LICENSE) 开源协议。
+本安装程序源代码遵循项目根目录的 [MIT + NO CLAUDE License (MITNC-1.0)](../LICENSE) 许可协议。随包分发的 FFmpeg 共享库独立遵循 GNU LGPLv3 协议，详见 [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)。
 
 ## 7. 修改记录
 
+- **2026-12-21**：
+  1. 将安装程序与卸载程序中的许可协议说明、资源版权信息及侧边栏落款由 GNU GPLv3 更新为 **MIT + NO CLAUDE License (MITNC-1.0)**。
+  2. 在安装程序许可协议页内补充随包分发的 FFmpeg 共享库（`N-118312-g66e9888bf4`，commit `66e9888bf4`，`kusaanko/FFmpeg-Auto-Build`）之 **GNU LGPLv3** 版权声明、协议文本位置与对应源代码获取说明。
 - **2026-12-14**：
   1. 将 `1st_beat\SiglusMovieFF.log` 加入到默认的卸载文件清单。
 - **2026-12-13**：

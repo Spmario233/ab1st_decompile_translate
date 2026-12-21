@@ -130,9 +130,10 @@ build.bat
 ```
 
 需要 Visual Studio 的 x86 工具链（`vswhere` 能找到即可）和
-`third_party\ffmpeg`（win32 LGPL 共享版的 `include` + `lib`）。
+`third_party\ffmpeg`（win32 LGPLv3 共享版的 `include` + `lib`）。
 FFmpeg 开发包来源：`kusaanko/FFmpeg-Auto-Build` 的 `win32_win32_<date>.zip`
-（内含 `ffmpeg_git_lgpl_master_shared`，即 LGPL 共享版；已确认其 DLL 仅依赖系统库）。
+（内含 `ffmpeg_git_lgpl_master_shared`，即 LGPLv3 共享版；已确认其 DLL 仅依赖系统库）。
+当前使用的精确版本：`N-118312-g66e9888bf4-ffmpeg-windows-build-helpers`（git master 快照，commit `66e9888bf4`；`libavcodec 61.31.100`、`libavformat 61.9.106`、`libavutil 59.55.100`、`swscale 8.13.100`、`swresample 5.4.100`）。
 
 ## 8. 已知限制
 
@@ -140,8 +141,7 @@ FFmpeg 开发包来源：`kusaanko/FFmpeg-Auto-Build` 的 `win32_win32_<date>.zi
   —— 静态分析确认该引擎只导入字符串式 API。
 * `.omv`（预索引 Theora）仍由引擎自带的 OMV 播放器处理，本 DLL 不介入；
   只有 `.wmv` / `.mpg` / `.avi` 这类原始视频文件会经过 MCI。
-* FFmpeg 为 LGPL 共享构建。既然整个补丁按 GPL 发布，请注意 FFmpeg 的 LGPL 条款与
-  GPL 的兼容性要求（保留其许可声明与源码获取方式）。
+* FFmpeg 为 **LGPLv3** 共享构建（启用 `--enable-version3 --enable-shared`），通过标准 DLL 动态链接机制与本项目解耦。本项目自身按 MITNC-1.0 发布，但 FFmpeg 共享库仍独立遵循 LGPLv3 协议（不受 MITNC-1.0 附加条款限制）。分发时须一并附带根目录的 [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md)、[`licenses/LGPL-3.0.txt`](../licenses/LGPL-3.0.txt) 与 [`licenses/GPL-3.0.txt`](../licenses/GPL-3.0.txt)，以履行 LGPLv3 许可声明与对应源码获取义务。
 
 ## 9. Editbox 字体 hook（1.1.1）
 
@@ -531,3 +531,7 @@ A/B 也都正常。
 * 不再单独拦截 `0x1ee69a`，改为直接挂接 `WidthGetter`（RVA `0x163140`）一次性初始化循环末尾的 `call __Init_thread_footer`（RVA `0x1631c4`，通过代码洞 7 字节绝对跳转桥进入 `WidthInitHook`），并校验周边非重定位字节签名与两处重定位表地址一致；
 * 在 64KB 宽度表刚填充完毕、尚未释放 MSVC magic-static 初始化锁时立即执行修正，将表项为 `1` 且在 CP932（Shift-JIS）或 CP936（GBK）下编码为 2 字节的码位提升为 `2`（同时兼容非 CJK / UTF-8 系统代码页），随后调用原 `__Init_thread_footer` 发布宽度表；
 * 无论 15 处调用点中哪一处最先触发建表（包括标题画面直接进入读档/存档界面，或在启动后 800 ms 内触发），都能立即拿到修正后的完整宽度表，且后续全部走引擎原生快路径，无常驻调用开销；`SmfTextFixInit()` 亦保留对动态注入场景（表已提前建好）的兜底修正。
+
+## 17. 修改记录补充（2026-12-21）
+
+* 项目整体许可协议切换为 **MITNC-1.0**，同步更新本文档第 7、8 节中的 FFmpeg 精确版本信息（`N-118312-g66e9888bf4-ffmpeg-windows-build-helpers`，commit `66e9888bf4`，来源 `kusaanko/FFmpeg-Auto-Build`）与 **LGPLv3** 合规说明（指向仓库根目录的 `THIRD_PARTY_NOTICES.md`、`licenses/LGPL-3.0.txt` 与 `licenses/GPL-3.0.txt`）。

@@ -978,7 +978,7 @@ void PaintSidebar(HDC hdc, int contentH) {
 
     RECT rcFoot = {g_app.S(12), contentH - g_app.S(46), sw - g_app.S(12), contentH - g_app.S(14)};
     SetTextColor(hdc, RGB(195, 222, 250));
-    DrawTextW(hdc, L"基于 GPLv3 协议开源", -1, &rcFoot, DT_CENTER | DT_SINGLELINE);
+    DrawTextW(hdc, L"基于 MITNC-1.0 协议发布", -1, &rcFoot, DT_CENTER | DT_SINGLELINE);
 
     SelectObject(hdc, oldFont);
 }

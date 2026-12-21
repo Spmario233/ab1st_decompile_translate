@@ -60,10 +60,24 @@ ABOUT_TEXT = """《Angel Beats! -1st beat-》简体中文重编译汉化版
 
 OLD_TRANSLATE_TEXT = """==================================================================== 
 
-本汉化的程序和文本基于GPL v3协议开源。您可在遵循该许可证的情况下，对
-本汉化补丁进行二次分发、自行修改或跨平台移植。但在进行二次分发的过程
-中，必须保持遵守上述开源许可证，对源代码进行同步分发。不得对被分享者
-的二次分发行为进行限制，也不得更换为其他更宽松的许可证。
+本汉化项目自身原创的程序和文本基于 MIT + NO CLAUDE License (MITNC-1.0)
+协议发布（https://github.com/the-shop/mitnc）。除协议第 2 条定义的受排除方
+（Anthropic, PBC 及其关联方与系统）外，您可在遵循该许可证的前提下自由使
+用、修改、二次分发或跨平台移植本汉化补丁，所有副本及衍生作品均须保留版权
+声明、许可声明与第 2 条条款。
+
+第三方组件声明（FFmpeg / GNU LGPLv3）：
+本补丁的视频播放模块（1st_beat\\SiglusMovieFF.dll）动态链接并随包分发了
+FFmpeg 共享库（avcodec-61.dll、avformat-61.dll、avutil-59.dll、
+swscale-8.dll、swresample-5.dll），版本为：
+  N-118312-g66e9888bf4-ffmpeg-windows-build-helpers（commit 66e9888bf4）
+  libavcodec 61.31.100 / libavformat 61.9.106 / libavutil 59.55.100
+  swscale 8.13.100 / swresample 5.4.100
+FFmpeg Copyright (c) 2000-2025 the FFmpeg developers，独立适用 GNU
+LGPLv3 协议（不受 MITNC-1.0 附加限制约束）。对应源码与构建脚本
+（kusaanko/FFmpeg-Auto-Build）获取方式详见随包附带的
+THIRD_PARTY_NOTICES.md，完整协议文本见 licenses\\LGPL-3.0.txt 与
+licenses\\GPL-3.0.txt。
 
 ==================================================================== 
 
@@ -559,7 +573,7 @@ def create_gui():
             errors="replace"
         )
     except Exception:
-        license_content = f"关于 GNU 通用公共许可证的具体条款，请查阅：<https://www.gnu.org/licenses/>"
+        license_content = "关于 MIT + NO CLAUDE License (MITNC-1.0) 的具体条款，请查阅：<https://github.com/the-shop/mitnc>"
 
     about_license.insert(tk.END, OLD_TRANSLATE_TEXT)
     about_license.insert(tk.END, license_content)

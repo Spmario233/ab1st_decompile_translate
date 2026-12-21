@@ -68,7 +68,9 @@ Siglus引擎的`Scene.pck`剧本在生成过程中会进行编译，将UTF-8字�
 
 - 你可以自行将本汉化移植到Siglus_rs等第三方客户端，但本汉化不保证兼容性，请自行解决兼容性问题。
 
-- 本汉化的程序和文本基于GPL-3.0协议开源。您可在遵循该许可证的情况下，对本汉化补丁进行二次分发、自行修改或跨平台移植。但在进行二次分发的过程中，必须保持遵守上述开源许可证，对源代码进行同步分发。不得对被分享者的二次分发行为进行限制，也不得更换为其他更宽松的许可证。
+- 本汉化项目自身原创的程序源代码和文本基于 **[MIT + NO CLAUDE License (MITNC-1.0)](./LICENSE)**（<https://github.com/the-shop/mitnc>）协议发布。除该协议第 2 条定义的受排除方（Anthropic, PBC 及其关联方与系统）外，您可在遵循该许可证的前提下自由使用、复制、修改、二次分发或跨平台移植本汉化补丁，但所有副本及衍生作品均须保留版权声明、许可声明与第 2 条条款。
+
+- 本项目中的视频播放模块（`1st_beat\SiglusMovieFF.dll`）动态链接并随包分发了 **FFmpeg**（`N-118312-g66e9888bf4-ffmpeg-windows-build-helpers`，commit `66e9888bf4`，构建脚本来自 `kusaanko/FFmpeg-Auto-Build`）的 win32 共享库（`avcodec-61.dll`、`avformat-61.dll`、`avutil-59.dll`、`swscale-8.dll`、`swresample-5.dll`）。FFmpeg 独立适用 **GNU Lesser General Public License v3.0（LGPLv3）** 协议，不受本项目 MITNC-1.0 协议附加条款的限制。完整的版本明细、对应源代码获取方式、构建配置及完整 LGPLv3 / GPLv3 协议文本详见 [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)、[licenses/LGPL-3.0.txt](./licenses/LGPL-3.0.txt) 与 [licenses/GPL-3.0.txt](./licenses/GPL-3.0.txt)。
 
 # 汉化人员名单
 

@@ -20,7 +20,7 @@ BEGIN
             VALUE "FileDescription",  "Angel Beats! -1st beat- 简体中文汉化补丁卸载程序"
             VALUE "FileVersion",      "1.0.0.0"
             VALUE "InternalName",     "Uninstall_CHS"
-            VALUE "LegalCopyright",   "GNU General Public License v3.0"
+            VALUE "LegalCopyright",   "MIT + NO CLAUDE License (MITNC-1.0)"
             VALUE "OriginalFilename", "Uninstall_CHS.exe"
             VALUE "ProductName",      "Angel Beats! -1st beat- 简体中文重编译汉化补丁"
             VALUE "ProductVersion",   "1.0.0.0"
