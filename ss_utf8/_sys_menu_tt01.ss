@@ -21,6 +21,10 @@
 	#property	$pt_name : str
 	#property	$pt_number : int
 
+	#property	$tt_jp_focus : int
+	#property	$tt_jp_inited : int
+
+	#property	$jp_res : int
 #inc_end
 
 
@@ -29,6 +33,9 @@
 
 	// 一時的に早送りを禁止する（Ctrl キーを含む）
 	script.set_ctrl_skip_disable
+
+	// 汉化版添加：标题菜单启用手柄导航模式
+	script.set_allow_joypad_mode_onoff(1)
 
 	// タイトルメニュー判定
 	@TM_STATE = @On
@@ -79,6 +86,9 @@
 
 	// システムコマンドメニューの禁止を解除
 	syscom.set_syscom_menu_enable
+
+	// 汉化版添加：离开标题菜单时恢复默认手柄模式设置
+	script.set_allow_joypad_mode_onoff_default
 
 
 return
@@ -524,6 +534,20 @@ return
 
 	// マウス初期化
 	//@MouseBtnInit(@MsCheck,@MsCheckPreview,@MsState,@MsStatePreview,@MsBtnState,@MenuSel)
+	if ($tt_jp_inited == 0)	{
+		if (syscom.get_save_exist(1020) == @On)	{
+			$tt_jp_focus = 2
+		}
+		elseif ((syscom.get_save_new_no != -1) || (syscom.get_quick_save_new_no != -1))	{
+			$tt_jp_focus = 3
+		}
+		else	{
+			$tt_jp_focus = 0
+		}
+		$tt_jp_inited = 1
+	}
+	script.set_allow_joypad_mode_onoff(1)
+	$$jp_begin($tt_jp_focus, 1)
 	@MouseBtnInit
 	while (1)	{ // 0
 
@@ -549,6 +573,33 @@ return
 		@if_(@Off, @Off,                                                                   4, @ObjSysTMenu00, _ObjSysTMenuBtn05)	// Config
 		@if_(@Off, @Off,                                                                   5, @ObjSysTMenu00, _ObjSysTMenuBtn06)	// Extra
 		@if_(@Off, @Off,                                                                   6, @ObjSysTMenu00, _ObjSysTMenuBtn07)	// Exit
+
+		// 汉化版添加：手柄方向键/左摇杆直接选择标题菜单按钮（兼容竖排与一周目通关后横排）
+		$$jp_clear
+		$$jp_add(0, $btn_x[1], $btn_y[1])
+		if ($clear_cnt >= 3)	{
+			$$jp_add(1, $btn_x[2], $btn_y[2])
+		}
+		if (syscom.get_save_exist(1020) == @On)	{
+			$$jp_add(2, $btn_x[3], $btn_y[3])
+		}
+		if ((syscom.get_save_new_no != -1) || (syscom.get_quick_save_new_no != -1))	{
+			$$jp_add(3, $btn_x[4], $btn_y[4])
+		}
+		$$jp_add(4, $btn_x[5], $btn_y[5])
+		if (@エンディングを見た == @On)	{
+			$$jp_add(5, $btn_x[6], $btn_y[6])
+		}
+		$$jp_add(6, $btn_x[7], $btn_y[7])
+		$jp_res = $$jp_step
+		if ($jp_res >= 0)	{
+			@MSCHK = $jp_res
+			$tt_jp_focus = $jp_res
+			if ($$jp_guard_active == 1)	{
+				@MS_STATE = @MSBTN_INIT
+				input.clear
+			}
+		}
 
 		// マウスボタン入力判定
 		$MsBtnInputDecide
@@ -616,11 +667,13 @@ return
 					@fade(bg_kuro, 4)
 					@timewaitkey(1000)
 					@TM_STATE = @Off
+					script.set_allow_joypad_mode_onoff_default
 					syscom.end_load(@Off, @Off, @Off)
 				case (3)
 					// Load
 					@se_play(001)
 					excall.alloc
+					excall.script.set_allow_joypad_mode_onoff(1)
 					@ex.F[$sys_lo_mode] = @On
 					farcall(_sys_menu_sl01)
 					goto #MenuSel00
@@ -628,6 +681,7 @@ return
 					// Config
 					@se_play(001)
 					excall.alloc
+					excall.script.set_allow_joypad_mode_onoff(1)
 					@ex.F[$sys_cf_mode] = @On
 					farcall(_sys_menu_cf01)
 					goto #MenuSel00
@@ -644,6 +698,7 @@ return
 					@bgm_stop(3000)
 					@fade(bg_kuro, 4)
 					@timewaitkey(1000)
+					script.set_allow_joypad_mode_onoff_default
 					owari
 			}
 		}

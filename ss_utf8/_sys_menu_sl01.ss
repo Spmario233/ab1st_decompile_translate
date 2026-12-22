@@ -35,6 +35,25 @@
 	// セーブ番号
 	#property	$sys_sl_num0 : str
 
+	// 汉化版添加：手柄焦点记忆
+	#property	$sl_jp_focus : int
+	#property	$sl_jp_inited : int
+
+	#property	$jp_saved : int
+	#property	$jp_res : int
+	#property	$jp_i : int
+	#property	$jp_col : int
+	#property	$jp_row : int
+	#property	$jp_sx : int
+	#property	$jp_sy : int
+	#property	$jp_pg_base : int
+	#property	$jp_pg_cur : int
+	#property	$jp_lock : int
+	#property	$jp_exist : int
+	#property	$jp_same : int
+	#property	$jp_def : int
+	#property	$jp_lb : int
+	#property	$jp_rb : int
 #inc_end
 
 
@@ -43,6 +62,9 @@
 
 // セーブ／ロード画面初期化
 gosub #SLPageInit
+
+	// 汉化版添加：防御性启用 excall 手柄模式
+	excall.script.set_allow_joypad_mode_onoff(1)
 
 
 #z01
@@ -1007,6 +1029,8 @@ return
 
 		// マウス初期化
 		//@MouseBtnInit(@MsCheck,@MsCheckPreview,@MsState,@MsStatePreview,@MsBtnState,@MenuSel)
+		$jp_saved = $sl_jp_focus
+		$$jp_begin(0, 1)
 		@MouseBtnInit
 		while (1)	{ // 0
 
@@ -1030,6 +1054,20 @@ return
 			@exif_(@Off, @Off, 0, @ObjSysSL04, _ObjSysSLConfBtn01)
 			@exif_(@Off, @Off, 1, @ObjSysSL04, _ObjSysSLConfBtn02)
 			@exif_(@Off, @Off, 2, @ObjSysSL04, _ObjSysSLConfChk00)
+
+			// 汉化版添加：手柄导航确认弹窗
+			$$jp_clear
+			$$jp_add(0, 720, 340)
+			$$jp_add(1, 915, 340)
+			$$jp_add(2, 1130, 355)
+			$jp_res = $$jp_step
+			if ($jp_res >= 0)	{
+				@MSCHK = $jp_res
+				if ($$jp_guard_active == 1)	{
+					@MS_STATE = @MSBTN_INIT
+					input.clear
+				}
+			}
 
 			// マウスボタン入力判定
 			$MsBtnInputDecide
@@ -1074,6 +1112,8 @@ return
 			}
 
 		}
+		$sl_jp_focus = $jp_saved
+		$$jp_reset_repeat
 	}
 	// 確認ダイアログ無し
 	else	{
@@ -1230,6 +1270,8 @@ return
 
 		// マウス初期化
 		//@MouseBtnInit(@MsCheck,@MsCheckPreview,@MsState,@MsStatePreview,@MsBtnState,@MenuSel)
+		$jp_saved = $sl_jp_focus
+		$$jp_begin(0, 1)
 		@MouseBtnInit
 		while (1)	{ // 0
 
@@ -1252,6 +1294,20 @@ return
 			@exif_(@Off, @Off, 0, @ObjSysSL04, _ObjSysSLConfBtn01)
 			@exif_(@Off, @Off, 1, @ObjSysSL04, _ObjSysSLConfBtn02)
 			@exif_(@Off, @Off, 2, @ObjSysSL04, _ObjSysSLConfChk00)
+
+			// 汉化版添加：手柄导航确认弹窗
+			$$jp_clear
+			$$jp_add(0, 720, 340)
+			$$jp_add(1, 915, 340)
+			$$jp_add(2, 1130, 355)
+			$jp_res = $$jp_step
+			if ($jp_res >= 0)	{
+				@MSCHK = $jp_res
+				if ($$jp_guard_active == 1)	{
+					@MS_STATE = @MSBTN_INIT
+					input.clear
+				}
+			}
 
 			// マウスボタン入力判定
 			$MsBtnInputDecide
@@ -1295,6 +1351,8 @@ return
 			}
 
 		}
+		$sl_jp_focus = $jp_saved
+		$$jp_reset_repeat
 	}
 	// 確認ダイアログ無し
 	else	{
@@ -1376,6 +1434,8 @@ return
 
 		// マウス初期化
 		//@MouseBtnInit(@MsCheck,@MsCheckPreview,@MsState,@MsStatePreview,@MsBtnState,@MenuSel)
+		$jp_saved = $sl_jp_focus
+		$$jp_begin(1, 1)
 		@MouseBtnInit
 		while (1)	{ // 0
 
@@ -1398,6 +1458,20 @@ return
 			@exif_(@Off, @Off, 0, @ObjSysSL04, _ObjSysSLConfBtn01)
 			@exif_(@Off, @Off, 1, @ObjSysSL04, _ObjSysSLConfBtn02)
 			@exif_(@Off, @Off, 2, @ObjSysSL04, _ObjSysSLConfChk00)
+
+			// 汉化版添加：手柄导航确认弹窗
+			$$jp_clear
+			$$jp_add(0, 720, 340)
+			$$jp_add(1, 915, 340)
+			$$jp_add(2, 1130, 355)
+			$jp_res = $$jp_step
+			if ($jp_res >= 0)	{
+				@MSCHK = $jp_res
+				if ($$jp_guard_active == 1)	{
+					@MS_STATE = @MSBTN_INIT
+					input.clear
+				}
+			}
 
 			// マウスボタン入力判定
 			$MsBtnInputDecide
@@ -1439,6 +1513,8 @@ return
 			}
 
 		}
+		$sl_jp_focus = $jp_saved
+		$$jp_reset_repeat
 	}
 	// 確認ダイアログ無し
 	else	{
@@ -1535,6 +1611,8 @@ return(@MSCHK)
 
 		// マウス初期化
 		//@MouseBtnInit(@MsCheck,@MsCheckPreview,@MsState,@MsStatePreview,@MsBtnState,@MenuSel)
+		$jp_saved = $sl_jp_focus
+		$$jp_begin(1, 1)
 		@MouseBtnInit
 		while (1)	{ // 0
 
@@ -1557,6 +1635,20 @@ return(@MSCHK)
 			@exif_(@Off, @Off, 0, @ObjSysSL04, _ObjSysSLConfBtn01)
 			@exif_(@Off, @Off, 1, @ObjSysSL04, _ObjSysSLConfBtn02)
 			@exif_(@Off, @Off, 2, @ObjSysSL04, _ObjSysSLConfChk00)
+
+			// 汉化版添加：手柄导航确认弹窗
+			$$jp_clear
+			$$jp_add(0, 720, 340)
+			$$jp_add(1, 915, 340)
+			$$jp_add(2, 1130, 355)
+			$jp_res = $$jp_step
+			if ($jp_res >= 0)	{
+				@MSCHK = $jp_res
+				if ($$jp_guard_active == 1)	{
+					@MS_STATE = @MSBTN_INIT
+					input.clear
+				}
+			}
 
 			// マウスボタン入力判定
 			$MsBtnInputDecide
@@ -1599,6 +1691,8 @@ return(@MSCHK)
 			}
 
 		}
+		$sl_jp_focus = $jp_saved
+		$$jp_reset_repeat
 	}
 	// 確認ダイアログ無し
 	else	{
@@ -1675,9 +1769,11 @@ return(@MSCHK)
 
 	// マウス初期化
 	//@MouseBtnInit(@MsCheck,@MsCheckPreview,@MsState,@MsStatePreview,@MsBtnState,@MenuSel)
+	$$jp_reset_repeat
 	@MouseBtnInit
 	while (1)	{ // 0
 
+		$$jp_update_repeat
 		@MSCHK_PREV = @MSCHK
 		@MSCHK = @MSBTN_NONE
 
@@ -1704,8 +1800,8 @@ return(@MSCHK)
 			syscom.set_save_comment(@StateData01, @SLComData00[+@SysSLDate00])
 			break
 		}
-		// ESC
-		elseif (editbox[0].check_canceled == @On)	{
+		// ESC（汉化版添加：手柄 B 键亦可取消备注编辑）
+		elseif ((editbox[0].check_canceled == @On) || ($$jp_key_down(5) == 1))	{
 			@se_play(002)
 			input.clear
 			break
@@ -1806,6 +1902,27 @@ return
 
 	#MenuSel00
 
+	// 汉化版添加：初始化存档/读档界面手柄焦点
+	if ($sl_jp_inited == 0)	{
+		if ($sys_mode == $sys_sa_mode)	{
+			$sl_jp_focus = 72
+		}
+		else	{
+			$jp_def = -1
+			for ($jp_i = 0, $jp_i < 10, $jp_i += 1)	{
+				if (@SLDateChk00[+$jp_i] == @On)	{
+					$jp_def = 72 + $jp_i
+					break
+				}
+			}
+			if ($jp_def == -1)	{
+				$jp_def = 8
+			}
+			$sl_jp_focus = $jp_def
+		}
+		$sl_jp_inited = 1
+	}
+	$$jp_begin($sl_jp_focus, 0)
 	// マウス初期化
 	//@MouseBtnInit(@MsCheck,@MsCheckPreview,@MsState,@MsStatePreview,@MsBtnState,@MenuSel)
 	@MouseBtnInit
@@ -2001,6 +2118,110 @@ return
 		}
 
 
+		// 汉化版添加：手柄方向键/左摇杆直接选择存档/读档界面全部按钮
+		$$jp_clear
+		if (@SysSLhelpDisp == @Off)	{
+			// 底部菜单栏
+			$$jp_add_ex(0, 115, 675, -1, -2, -2, -1)
+			$$jp_add_ex(1, 318, 675, -1, -2, -1, -1)
+			if ($sys_mode != $sys_sa_mode)	{
+				if ((@TM_STATE == @Off) && (check_savepoint == @On))	{
+					$$jp_add_ex(2, 523, 675, -1, -2, -1, -1)
+				}
+			}
+			else	{
+				$$jp_add_ex(3, 726, 675, -1, -2, -1, -1)
+			}
+			$$jp_add_ex(4, 929, 675, -1, -2, -1, -1)
+			$$jp_add_ex(5, 1132, 675, -1, -2, -1, -2)
+
+			// 顶部翻页栏（保留当前页按钮以保证横向导航连续）
+			$$jp_add_ex(6, 314, 40, -2, -1, -2, -1)
+			$$jp_add_ex(7, 351, 40, -2, -1, -1, -1)
+			$$jp_add_ex(8, 388, 40, -2, -1, -1, -1)
+			for ($jp_i = 0, $jp_i < 20, $jp_i += 1)	{
+				$$jp_add_ex(12 + $jp_i, 453 + $jp_i * 37, 40, -2, -1, -1, -1)
+			}
+			$$jp_add_ex(9, 1193, 40, -2, -1, -1, -1)
+			$$jp_add_ex(10, 1230, 40, -2, -1, -1, -2)
+
+			// 帮助按钮
+			$$jp_add_ex(11, 1235, 620, -1, -1, -1, -2)
+
+			// 10 个存档槽位及子按钮（2 行 × 5 列）
+			for ($jp_i = 0, $jp_i < 10, $jp_i += 1)	{
+				$jp_col = $jp_i % 5
+				$jp_row = $jp_i / 5
+				$jp_sx = 30 + $jp_col * 246
+				$jp_sy = 65 + $jp_row * 270
+				$jp_exist = @SLDateChk00[+$jp_i]
+				$jp_lock = @SysSLDataLock[+$jp_i+(@SysSLPage*10)]
+				$jp_same = (@SysSLPageExist[+$jp_i] == @StateData01)
+
+				// 槽位主体
+				if ($sys_mode == $sys_sa_mode)	{
+					if (@DataStateCnt == @Off)	{
+						if ($jp_lock == @Off)	{ $$jp_add(72 + $jp_i, $jp_sx + 115, $jp_sy + 115) }
+					}
+					else	{
+						if (($jp_lock == @Off) && ($jp_same == @Off))	{ $$jp_add(72 + $jp_i, $jp_sx + 115, $jp_sy + 115) }
+					}
+				}
+				else	{
+					if (@DataStateCnt == @Off)	{
+						if ($jp_exist == @On)	{ $$jp_add(72 + $jp_i, $jp_sx + 115, $jp_sy + 115) }
+					}
+					else	{
+						if (($jp_lock == @Off) && ($jp_same == @Off))	{ $$jp_add(72 + $jp_i, $jp_sx + 115, $jp_sy + 115) }
+					}
+				}
+
+				// 注释 / 锁定 / 交换 / 删除
+				if (($jp_exist == @On) && (@DataStateCnt == @Off))	{
+					$$jp_add(32 + $jp_i, $jp_sx + 118, $jp_sy + 221)
+					$$jp_add(42 + $jp_i, $jp_sx + 38, $jp_sy + 245)
+				}
+				if (($jp_lock == @Off) && (@DataStateCnt == @Off))	{
+					$$jp_add(52 + $jp_i, $jp_sx + 118, $jp_sy + 245)
+					if ($jp_exist == @On)	{
+						$$jp_add(62 + $jp_i, $jp_sx + 218, $jp_sy + 12)
+					}
+				}
+			}
+		}
+		else	{
+			// 帮助界面：任意 A 键或 B 键关闭
+			$$jp_add(100, 640, 360)
+		}
+
+		$jp_res = $$jp_step
+		if ($jp_res >= 0)	{
+			@MSCHK = $jp_res
+			if (@SysSLhelpDisp == @Off)	{
+				$sl_jp_focus = $jp_res
+			}
+			if ($$jp_guard_active == 1)	{
+				@MS_STATE = @MSBTN_INIT
+				input.clear
+			}
+		}
+
+		// 手柄 LB/RB 快捷翻页
+		if ((@SysSLhelpDisp == @Off) && ($$jp_is_active == 1))	{
+			$jp_lb = $$jp_lb
+			$jp_rb = $$jp_rb
+			if ($jp_lb == 1)	{
+				@se_play(001)
+				@MSWHL_STATE = -1 @MSCHK = 149
+				@MSBTN_RESULT = @DECIDE
+			}
+			elseif ($jp_rb == 1)	{
+				@se_play(001)
+				@MSWHL_STATE = 1 @MSCHK = 148
+				@MSBTN_RESULT = @DECIDE
+			}
+		}
+
 		// マウスホイール
 		if (mouse.wheel > 0)	{
 			@MSWHL_STATE = 1 @MSCHK = 148
@@ -2177,6 +2398,34 @@ return
 		// ヘルプ表示
 		@ex.f.obj[@ObjSysSL03].@cd[_ObjSysSLHelp00].patno = $obj_btn_state[150]
 
+		// 汉化版添加：当前激活的页码/Auto/Quick 按钮在手柄聚焦时增加亮度反馈
+		@ex.f.obj[@ObjSysSL01].@cd[_ObjSysSLSBtn04].bright = 0
+		@ex.f.obj[@ObjSysSL01].@cd[_ObjSysSLSBtn05].bright = 0
+		for ($jp_i = 0, $jp_i < 20, $jp_i += 1)	{
+			@ex.f.obj[@ObjSysSL02].@cd[_ObjSysSLPage001+$jp_i].bright = 0
+		}
+		if (($$jp_is_active == 1) && (@SysSLhelpDisp == @Off))	{
+			if ((@MSCHK == 9) && (@SysSLPage_state == @SLPage_auto))	{
+				@ex.f.obj[@ObjSysSL01].@cd[_ObjSysSLSBtn04].bright = 80
+			}
+			elseif ((@MSCHK == 10) && (@SysSLPage_state == @SLPage_quick))	{
+				@ex.f.obj[@ObjSysSL01].@cd[_ObjSysSLSBtn05].bright = 80
+			}
+			elseif ((@MSCHK >= 12) && (@MSCHK <= 31))	{
+				if (@SysSLPage < 100)	{
+					if (@SysSLPage < 20)      { $jp_pg_base = 0 }
+					elseif (@SysSLPage < 40)  { $jp_pg_base = 20 }
+					elseif (@SysSLPage < 60)  { $jp_pg_base = 40 }
+					elseif (@SysSLPage < 80)  { $jp_pg_base = 60 }
+					else                      { $jp_pg_base = 80 }
+					$jp_pg_cur = @SysSLPage - $jp_pg_base
+					if ((@MSCHK - 12) == $jp_pg_cur)	{
+						@ex.f.obj[@ObjSysSL02].@cd[_ObjSysSLPage001+$jp_pg_cur].bright = 80
+					}
+				}
+			}
+		}
+
 		// 状態表示
 		input.next
 		disp
@@ -2184,6 +2433,23 @@ return
 		// 結果
 		if (@MSBTN_RESULT == @DECIDE)	{
 			@MSBTN_RESULT = @INIT
+			// 汉化版添加：当前已激活的页码/Auto/Quick 按钮被手柄焦点选中时，按 A 不重复刷新
+			if ((@MSCHK == 9) && (@SysSLPage_state == @SLPage_auto))	{
+				continue
+			}
+			if ((@MSCHK == 10) && (@SysSLPage_state == @SLPage_quick))	{
+				continue
+			}
+			if ((@MSCHK >= 12) && (@MSCHK <= 31))	{
+				if (@SysSLPage < 20)      { $jp_pg_base = 0 }
+				elseif (@SysSLPage < 40)  { $jp_pg_base = 20 }
+				elseif (@SysSLPage < 60)  { $jp_pg_base = 40 }
+				elseif (@SysSLPage < 80)  { $jp_pg_base = 60 }
+				else                      { $jp_pg_base = 80 }
+				if (@SysSLPage == ($jp_pg_base + (@MSCHK - 12)))	{
+					continue
+				}
+			}
 			// マウスホイールでページ切り替え
 			if (@MSCHK >= 148 && @MSCHK <= 149)	{
 				@SysSLPage_prev = @SysSLPage
@@ -2533,6 +2799,8 @@ command $sys_return_sl(property $game_state : int)
 
 		// マウス初期化
 		//@MouseBtnInit(@MsCheck,@MsCheckPreview,@MsState,@MsStatePreview,@MsBtnState,@MenuSel)
+		$jp_saved = $sl_jp_focus
+		$$jp_begin(1, 1)
 		@MouseBtnInit
 		while (1)	{ // 0
 
@@ -2555,6 +2823,20 @@ command $sys_return_sl(property $game_state : int)
 			@exif_(@Off, @Off, 0, @ObjSysSL04, _ObjSysSLConfBtn01)
 			@exif_(@Off, @Off, 1, @ObjSysSL04, _ObjSysSLConfBtn02)
 			@exif_(@Off, @Off, 2, @ObjSysSL04, _ObjSysSLConfChk00)
+
+			// 汉化版添加：手柄导航确认弹窗
+			$$jp_clear
+			$$jp_add(0, 720, 340)
+			$$jp_add(1, 915, 340)
+			$$jp_add(2, 1130, 355)
+			$jp_res = $$jp_step
+			if ($jp_res >= 0)	{
+				@MSCHK = $jp_res
+				if ($$jp_guard_active == 1)	{
+					@MS_STATE = @MSBTN_INIT
+					input.clear
+				}
+			}
 
 			// マウスボタン入力判定
 			$MsBtnInputDecide
@@ -2598,6 +2880,8 @@ command $sys_return_sl(property $game_state : int)
 			}
 
 		}
+		$sl_jp_focus = $jp_saved
+		$$jp_reset_repeat
 	}
 	// 確認ダイアログ無し
 	else	{

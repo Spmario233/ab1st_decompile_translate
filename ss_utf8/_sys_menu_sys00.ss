@@ -1,3 +1,8 @@
+#inc_start
+	#property	$jp_def : int
+	#property	$jp_res : int
+#inc_end
+
 /********************************************************
 *														*
 *					システムメニュー					*
@@ -312,6 +317,18 @@ return
 		}
 	}
 
+	// 汉化版添加：手柄模式下将圆盘菜单固定在画面舒适位置，避免随隐藏光标贴边
+	if (syscom.check_joypad_mode == 1)	{
+		if (@当前注释编号 > 0 && @显示注释 == @On)	{
+			$_L[0] = 935
+			$_L[1] = 540
+		}
+		else	{
+			$_L[0] = 640
+			$_L[1] = 360
+		}
+	}
+
 	@ex.f.obj[@ObjSysMenu00].@cd[_ObjSysMenuSkip01     ].set_pos( -49+$_L[0], -129+$_L[1])
 	@ex.f.obj[@ObjSysMenu00].@cd[_ObjSysMenuSel01      ].set_pos(  30+$_L[0],  -84+$_L[1])
 	@ex.f.obj[@ObjSysMenu00].@cd[_ObjSysMenuAutoCheck01].set_pos(  30+$_L[0],    4+$_L[1])
@@ -452,6 +469,16 @@ return
 
 	// マウス初期化
 	//@MouseBtnInit(@MsCheck,@MsCheckPreview,@MsState,@MsStatePreview,@MsBtnState,@MenuSel)
+	if ((check_savepoint == @On) && (@シーン回想中 == @Off))	{
+		$jp_def = 5
+	}
+	elseif (@シーン回想中 == @Off)	{
+		$jp_def = 4
+	}
+	else	{
+		$jp_def = 3
+	}
+	$$jp_begin($jp_def, 1)
 	@MouseBtnInit
 	while (1)	{ // 0
 
@@ -474,6 +501,33 @@ return
 		@exif_Pixel_cut_(@Off,  @Off,                          3, @ObjSysMenu00, _ObjSysMenuConfig_selbg,    2, 0, 0, 3)	// ＣＯＮＦＩＧ
 		@exif_Pixel_cut_(@Off,  @Off,                          4, @ObjSysMenu00, _ObjSysMenuLoad_selbg,      0, 2, 0, 4)	// ＬＯＡＤ
 		@exif_Pixel_cut_(@On,  (check_savepoint == @On),       5, @ObjSysMenu00, _ObjSysMenuSave_selbg,      0, 0, 2, 5)	// ＳＡＶＥ
+
+		// 汉化版添加：手柄方向键/左摇杆直接选择圆盘菜单按钮
+		$$jp_clear
+		if (@SkipState == @On)	{
+			$$jp_add(0, -49+$_L[0], -129+$_L[1])
+		}
+		if ((@SelState == @On) && (@シーン回想中 == @Off))	{
+			$$jp_add(1, 30+$_L[0], -84+$_L[1])
+		}
+		if (@AutoState == @On)	{
+			$$jp_add(2, 30+$_L[0], 4+$_L[1])
+		}
+		$$jp_add(3, -49+$_L[0], 49+$_L[1])
+		if (@シーン回想中 == @Off)	{
+			$$jp_add(4, -127+$_L[0], 4+$_L[1])
+		}
+		if ((check_savepoint == @On) && (@シーン回想中 == @Off))	{
+			$$jp_add(5, -127+$_L[0], -84+$_L[1])
+		}
+		$jp_res = $$jp_step
+		if ($jp_res >= 0)	{
+			@MSCHK = $jp_res
+			if ($$jp_guard_active == 1)	{
+				@MS_STATE = @MSBTN_INIT
+				input.clear
+			}
+		}
 
 		// マウスボタン入力判定
 		$MsBtnInputDecide
@@ -745,6 +799,7 @@ return
 
 		// マウス初期化
 		//@MouseBtnInit(@MsCheck,@MsCheckPreview,@MsState,@MsStatePreview,@MsBtnState,@MenuSel)
+		$$jp_begin(1, 1)
 		@MouseBtnInit
 		while (1)	{ // 0
 
@@ -767,6 +822,20 @@ return
 			@exif_(@Off, @Off, 0, @ObjSysMenu01, _ObjSysMenuConYes)
 			@exif_(@Off, @Off, 1, @ObjSysMenu01, _ObjSysMenuConNo)
 			@exif_(@Off, @Off, 2, @ObjSysMenu01, _ObjSysMenuConCheck)
+
+			// 汉化版添加：手柄方向键/摇杆导航
+			$$jp_clear
+			$$jp_add(0, 720, 340)
+			$$jp_add(1, 915, 340)
+			$$jp_add(2, 1130, 355)
+			$jp_res = $$jp_step
+			if ($jp_res >= 0)	{
+				@MSCHK = $jp_res
+				if ($$jp_guard_active == 1)	{
+					@MS_STATE = @MSBTN_INIT
+					input.clear
+				}
+			}
 
 			// マウスボタン入力判定
 			$MsBtnInputDecide

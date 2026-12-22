@@ -3,6 +3,28 @@
 *						環境設定						*
 *														*
 *********************************************************/
+#inc_start
+	// 汉化版添加：环境设置手柄焦点记忆
+	#property	$cf_jp_focus : int
+	#property	$cf_jp_last_page : int
+	#property	$jp_res : int
+	#property	$jp_i : int
+	#property	$jp_is_slider : int
+	#property	$cf_jp_slider_edit : int
+	#property	$jp_delta : int
+	#property	$jp_pos : int
+	#property	$jp_st : int
+	#property	$jp_ed : int
+	#property	$jp_step : int
+	#property	$jp_cv_idx : int
+	#property	$jp_cv_col : int
+	#property	$jp_cv_row : int
+	#property	$jp_lb : int
+	#property	$jp_rb : int
+	#property	$jp_is_active_btn : int
+	#property	$jp_sval : int
+#inc_end
+
 #z00
 
 // タイトルメニューから飛んできた場合
@@ -14,6 +36,9 @@ if (@TM_STATE == @On)	{
 
 // 環境設定初期化
 gosub #CFPageInit
+
+	// 汉化版添加：防御性启用 excall 手柄模式
+	excall.script.set_allow_joypad_mode_onoff(1)
 
 
 // ページ切り替え
@@ -1000,6 +1025,13 @@ return
 
 	#MenuSel00
 
+	// 汉化版添加：初始化环境设置界面手柄焦点
+	$cf_jp_slider_edit = 0
+	if ($cf_jp_last_page != (@SysCFPage + 1))	{
+		$cf_jp_focus = 9
+		$cf_jp_last_page = @SysCFPage + 1
+	}
+	$$jp_begin($cf_jp_focus, 0)
 	// マウス初期化
 	//@MouseBtnInit(@MsCheck,@MsCheckPreview,@MsState,@MsStatePreview,@MsBtnState,@MenuSel)
 	@MouseBtnInit
@@ -1312,6 +1344,467 @@ return
 			// 初期設定に戻す
 			@exif_(@Off, @Off, 158, @ObjSysCF04, _ObjSysCFSndVolBtn12)
 
+		}
+
+		// 汉化版添加：手柄方向键/左摇杆直接导航环境设置（含滑块编辑模式与分区边界优化）
+		$$jp_clear
+		// 顶部标签页（保留当前标签保证横向连续）与底部菜单栏
+		if (@SysCFPage == 0)	{
+			$$jp_add_ex(0, 860, 44, -2, 30, -2, 1)
+			$$jp_add_ex(1, 1014, 44, -2, 31, 0, 2)
+			$$jp_add_ex(2, 1168, 44, -2, 32, 1, -2)
+			if (@trial_check() == 0)	{
+				$$jp_add_ex(3, 115, 675, 46, -2, -2, -1)
+				$$jp_add_ex(4, 318, 675, 46, -2, -1, -1)
+				if ((@TM_STATE == @Off) && (check_savepoint == @On))	{
+					$$jp_add_ex(5, 523, 675, 47, -2, -1, -1)
+				}
+			}
+			else	{
+				$$jp_add_ex(3, 115, 675, 28, -2, -2, -1)
+				$$jp_add_ex(4, 318, 675, 28, -2, -1, -1)
+				if ((@TM_STATE == @Off) && (check_savepoint == @On))	{
+					$$jp_add_ex(5, 523, 675, 29, -2, -1, -1)
+				}
+			}
+			$$jp_add_ex(6, 726, 675, 50, -2, -1, -1)
+			$$jp_add_ex(8, 1132, 675, 48, -2, -1, -2)
+		}
+		elseif (@SysCFPage == 1)	{
+			$$jp_add_ex(0, 860, 44, -2, 16, -2, 1)
+			$$jp_add_ex(1, 1014, 44, -2, 30, 0, 2)
+			$$jp_add_ex(2, 1168, 44, -2, 37, 1, -2)
+			$$jp_add_ex(3, 115, 675, 26, -2, -2, -1)
+			$$jp_add_ex(4, 318, 675, 26, -2, -1, -1)
+			if ((@TM_STATE == @Off) && (check_savepoint == @On))	{
+				$$jp_add_ex(5, 523, 675, 26, -2, -1, -1)
+			}
+			$$jp_add_ex(6, 726, 675, 26, -2, -1, -1)
+			$$jp_add_ex(8, 1132, 675, 34, -2, -1, -2)
+		}
+		else	{
+			$$jp_add_ex(0, 860, 44, -2, 37, -2, 1)
+			$$jp_add_ex(1, 1014, 44, -2, 70, 0, 2)
+			$$jp_add_ex(2, 1168, 44, -2, 158, 1, -2)
+			$$jp_add_ex(3, 115, 675, 45, -2, -2, -1)
+			$$jp_add_ex(4, 318, 675, 45, -2, -1, -1)
+			if ((@TM_STATE == @Off) && (check_savepoint == @On))	{
+				$$jp_add_ex(5, 523, 675, 45, -2, -1, -1)
+			}
+			$$jp_add_ex(6, 726, 675, 108, -2, -1, -1)
+			$$jp_add_ex(8, 1132, 675, 157, -2, -1, -2)
+		}
+
+		$jp_is_slider = 0
+		if (@SysCFPage == 0)	{
+			// 画面模式
+			$$jp_add_ex(9, 280, 114, 0, -1, -2, -1)
+			$$jp_add_ex(10, 405, 114, 0, -1, -1, -1)
+			$$jp_add_ex(11, 530, 114, 0, -1, -1, -1)
+			// 现在地表示
+			$$jp_add_ex(12, 405, 171, -1, -1, -2, -1)
+			$$jp_add(13, 530, 171)
+			// 演出速度 / 表情 / 跳过 / 自动存档 / 成就
+			$$jp_add_ex(14, 405, 263, -1, -1, -2, -1)
+			$$jp_add(15, 530, 263)
+			$$jp_add_ex(16, 405, 297, -1, -1, -2, -1)
+			$$jp_add(17, 530, 297)
+			$$jp_add_ex(18, 405, 331, -1, -1, -2, -1)
+			$$jp_add(19, 530, 331)
+			$$jp_add_ex(20, 405, 365, -1, -1, -2, -1)
+			$$jp_add(21, 530, 365)
+			$$jp_add_ex(22, 405, 399, -1, -1, -2, -1)
+			$$jp_add(23, 530, 399)
+			$$jp_add_ex(24, 405, 433, -1, -1, -2, -1)
+			$$jp_add(25, 530, 433)
+			$$jp_add_ex(26, 405, 490, -1, -1, -2, -1)
+			$$jp_add(27, 530, 490)
+			if (@trial_check() == 0)	{
+				$$jp_add_ex(28, 405, 547, -1, -1, -2, -1)
+				$$jp_add(29, 530, 547)
+				$$jp_add_ex(46, 405, 604, -1, 4, -2, -1)
+				$$jp_add_ex(47, 530, 604, -1, 5, -1, -1)
+			}
+			else	{
+				$$jp_add_ex(28, 405, 547, -1, 4, -2, -1)
+				$$jp_add_ex(29, 530, 547, -1, 5, -1, -1)
+			}
+			// 右键动作
+			$$jp_add_ex(30, 785, 145, 0, -1, -1, -1)
+			$$jp_add_ex(31, 934, 145, 1, -1, -1, -1)
+			$$jp_add_ex(32, 1083, 145, 2, -1, -1, -2)
+			$$jp_add(33, 785, 175)
+			$$jp_add(34, 934, 175)
+			// 确认消息复选框
+			$$jp_add(35, 815, 268)
+			$$jp_add_ex(36, 1043, 268, -1, -1, -1, -2)
+			$$jp_add(37, 815, 300)
+			$$jp_add_ex(38, 1043, 300, -1, -1, -1, -2)
+			$$jp_add(39, 815, 332)
+			$$jp_add_ex(40, 1043, 332, -1, -1, -1, -2)
+			$$jp_add_ex(41, 815, 364, -1, 43, -1, 42)
+			$$jp_add_ex(42, 1043, 364, -1, 43, 41, -2)
+			// 其他 / 注释 / 歌词 / 手柄设置
+			$$jp_add_ex(43, 815, 456, 41, 44, -1, -2)
+			$$jp_add_ex(44, 815, 491, 43, 49, -1, -2)
+			$$jp_add_ex(49, 815, 526, 44, 50, -1, -2)
+			$$jp_add_ex(50, 815, 561, 49, 48, -1, 48)
+			$$jp_add_ex(48, 1130, 586, 50, 8, 50, -2)
+		}
+		elseif (@SysCFPage == 1)	{
+			// 字体与恢复默认
+			$$jp_add_ex(9, 265, 114, 0, 12, -2, 10)
+			$$jp_add_ex(10, 365, 114, 0, 13, 9, 11)
+			$$jp_add_ex(11, 435, 114, 0, 13, 10, 16)
+			$$jp_add_ex(16, 515, 114, 0, 29, 11, 37)
+			// 无等待 + 文字速度滑块
+			$$jp_add_ex(12, 155, 165, 9, 17, -2, 13)
+			$$jp_add_ex(13, 416, 165, 10, 29, 12, 30)
+			// 窗口背景恢复默认 + RGBA 滑块
+			$$jp_add_ex(29, 515, 226, 13, 17, 12, 30)
+			$$jp_add_ex(17, 416, 267, 29, 20, -2, 31)
+			$$jp_add_ex(20, 416, 312, 17, 23, -2, 31)
+			$$jp_add_ex(23, 416, 357, 20, 26, -2, 34)
+			$$jp_add_ex(26, 416, 402, 23, 4, -2, 34)
+			// 自动模式
+			$$jp_add_ex(37, 1135, 114, 2, 30, 16, -2)
+			$$jp_add_ex(30, 795, 164, 37, 31, 13, -2)
+			$$jp_add_ex(31, 1053, 311, 30, 34, 20, -2)
+			$$jp_add_ex(34, 1053, 356, 31, 8, 23, -2)
+			if ($cf_jp_focus == 13 || $cf_jp_focus == 17 || $cf_jp_focus == 20 || $cf_jp_focus == 23 || $cf_jp_focus == 26 || $cf_jp_focus == 31 || $cf_jp_focus == 34)	{
+				$jp_is_slider = 1
+			}
+		}
+		elseif (@SysCFPage == 2)	{
+			// 恢复默认（总音量）
+			$$jp_add_ex(37, 515, 114, 0, 10, -2, 158)
+			// 7 组总音量：静音勾选 / 滑块 / 试音按钮
+			$$jp_add_ex(9, 145, 164, 37, -1, -2, 10)
+			$$jp_add_ex(10, 397, 164, 37, -1, 9, 38)
+			$$jp_add_ex(38, 595, 164, 37, -1, 10, 68)
+			$$jp_add_ex(13, 145, 209, -1, -1, -2, 14)
+			$$jp_add(14, 397, 209)
+			$$jp_add_ex(39, 595, 209, -1, -1, 14, 68)
+			$$jp_add_ex(17, 145, 254, -1, -1, -2, 18)
+			$$jp_add(18, 397, 254)
+			$$jp_add_ex(40, 595, 254, -1, -1, 18, 90)
+			$$jp_add_ex(21, 145, 299, -1, -1, -2, 22)
+			$$jp_add(22, 397, 299)
+			$$jp_add_ex(41, 595, 299, -1, -1, 22, 74)
+			$$jp_add_ex(25, 145, 344, -1, -1, -2, 26)
+			$$jp_add(26, 397, 344)
+			$$jp_add_ex(42, 595, 344, -1, -1, 26, 96)
+			$$jp_add_ex(29, 145, 389, -1, -1, -2, 30)
+			$$jp_add(30, 397, 389)
+			$$jp_add_ex(43, 595, 389, -1, -1, 30, 80)
+			$$jp_add_ex(33, 145, 434, -1, 45, -2, 34)
+			$$jp_add_ex(34, 397, 434, -1, 45, 33, 44)
+			$$jp_add_ex(44, 595, 434, -1, 45, 34, 102)
+			// 语音不中断
+			$$jp_add_ex(45, 240, 550, 33, 4, -2, 108)
+			// 角色语音恢复默认 / 全开 / 全关
+			$$jp_add_ex(158, 1135, 114, 2, 73, 37, -2)
+			$$jp_add_ex(156, 1135, 513, 106, 157, 67, -2)
+			$$jp_add_ex(157, 1135, 547, 156, 8, 111, -2)
+			// 22 位角色：开关按钮 / 试音按钮 / 音量滑块
+			for ($jp_cv_idx = 0, $jp_cv_idx < 22, $jp_cv_idx += 1)	{
+				$jp_cv_col = $jp_cv_idx % 6
+				$jp_cv_row = $jp_cv_idx / 6
+				if ($jp_cv_row == 0)	{
+					$$jp_add_ex(68 + $jp_cv_idx, 725 + $jp_cv_col * 88, 190 + $jp_cv_row * 105, 158, 90 + $jp_cv_idx, -1, 46 + $jp_cv_idx)
+				}
+				else	{
+					$$jp_add_ex(68 + $jp_cv_idx, 725 + $jp_cv_col * 88, 190 + $jp_cv_row * 105, -1, 90 + $jp_cv_idx, -1, 46 + $jp_cv_idx)
+				}
+				$jp_st = -1
+				if ($jp_cv_row == 0)	{ $jp_st = 158 }
+				$jp_ed = -1
+				if ($jp_cv_col == 5)	{ $jp_ed = -2 }
+				elseif ($jp_cv_idx == 21)	{ $jp_ed = 156 }
+				$$jp_add_ex(46 + $jp_cv_idx, 766 + $jp_cv_col * 88, 190 + $jp_cv_row * 105, $jp_st, 90 + $jp_cv_idx, 68 + $jp_cv_idx, $jp_ed)
+				$jp_st = -1
+				if ($jp_cv_idx == 16 || $jp_cv_idx == 17)	{ $jp_st = 156 }
+				$jp_ed = -1
+				if ($jp_cv_col == 5)	{ $jp_ed = -2 }
+				elseif ($jp_cv_idx == 21)	{ $jp_ed = 157 }
+				$$jp_add_ex(90 + $jp_cv_idx, 738 + $jp_cv_col * 88, 245 + $jp_cv_row * 105, 68 + $jp_cv_idx, $jp_st, -1, $jp_ed)
+			}
+			if ($cf_jp_focus == 10 || $cf_jp_focus == 14 || $cf_jp_focus == 18 || $cf_jp_focus == 22 || $cf_jp_focus == 26 || $cf_jp_focus == 30 || $cf_jp_focus == 34 || ($cf_jp_focus >= 90 && $cf_jp_focus <= 111))	{
+				$jp_is_slider = 1
+			}
+		}
+
+		if (($$jp_is_active == 0) || ($jp_is_slider == 0))	{
+			$cf_jp_slider_edit = 0
+		}
+
+		if ($cf_jp_slider_edit == 1)	{
+			$jp_res = $$jp_step_no_lr
+			if (($jp_res >= 0) && ($jp_res != $cf_jp_focus))	{
+				$cf_jp_slider_edit = 0
+			}
+		}
+		else	{
+			$jp_res = $$jp_step
+		}
+		if ($jp_res >= 0)	{
+			@MSCHK = $jp_res
+			$cf_jp_focus = $jp_res
+			if ($$jp_guard_active == 1)	{
+				@MS_STATE = @MSBTN_INIT
+				input.clear
+			}
+		}
+
+		// 焦点变化后重算当前是否位于滑块上
+		$jp_is_slider = 0
+		if (@SysCFPage == 1)	{
+			if ($cf_jp_focus == 13 || $cf_jp_focus == 17 || $cf_jp_focus == 20 || $cf_jp_focus == 23 || $cf_jp_focus == 26 || $cf_jp_focus == 31 || $cf_jp_focus == 34)	{
+				$jp_is_slider = 1
+			}
+		}
+		elseif (@SysCFPage == 2)	{
+			if ($cf_jp_focus == 10 || $cf_jp_focus == 14 || $cf_jp_focus == 18 || $cf_jp_focus == 22 || $cf_jp_focus == 26 || $cf_jp_focus == 30 || $cf_jp_focus == 34 || ($cf_jp_focus >= 90 && $cf_jp_focus <= 111))	{
+				$jp_is_slider = 1
+			}
+		}
+
+		// 滑块编辑模式：A 抓取/释放滑块，B 取消编辑（不退出设置界面），默认自由四向导航不锁左右键
+		if (($$jp_is_active == 1) && ($jp_is_slider == 1))	{
+			if ($cf_jp_slider_edit == 1)	{
+				if (input.decide.on_down_up == @On)	{
+					$cf_jp_slider_edit = 0
+					@se_play(001)
+					@MS_STATE = @MSBTN_INIT
+					input.clear
+				}
+				elseif (input.cancel.on_down_up == @On)	{
+					$cf_jp_slider_edit = 0
+					@se_play(002)
+					@MS_STATE = @MSBTN_INIT
+					input.clear
+				}
+			}
+			elseif (($$jp_guard_active == 0) && (input.decide.on_down_up == @On))	{
+				$cf_jp_slider_edit = 1
+				@se_play(001)
+				@MS_STATE = @MSBTN_INIT
+				input.clear
+			}
+		}
+
+		// 滑块调值：编辑模式下使用十字键/左摇杆左右调节；未抓取时也支持右摇杆左右直接微调
+		if (($$jp_is_active == 1) && ($jp_is_slider == 1))	{
+			$jp_delta = 0
+			if ($cf_jp_slider_edit == 1)	{
+				if ($$jp_left == 1 || $$jp_key_down(22) == 1)	{ $jp_delta = -1 }
+				elseif ($$jp_right == 1 || $$jp_key_down(23) == 1)	{ $jp_delta = 1 }
+			}
+			else	{
+				if ($$jp_key_down(22) == 1)	{ $jp_delta = -1 }
+				elseif ($$jp_key_down(23) == 1)	{ $jp_delta = 1 }
+			}
+			if ($jp_delta != 0)	{
+				if (@SysCFPage == 1)	{
+					switch (@MSCHK)	{
+						case (13)
+							$jp_st = @S_CTL_BAR_MS_STPOS
+							$jp_ed = @S_CTL_BAR_MS_EDPOS - 10
+							$jp_pos = @ex.f.obj[@ObjSysCF03].@cd[_ObjSysCFTtCtl01].x + $jp_delta * 12
+							if ($jp_pos < $jp_st) { $jp_pos = $jp_st }
+							if ($jp_pos > $jp_ed) { $jp_pos = $jp_ed }
+							@ex.f.obj[@ObjSysCF03].@cd[_ObjSysCFTtCtl01].x = $jp_pos
+							@ex.f.obj[@ObjSysCF03].@cd[_ObjSysCFTtBar01e].clip_right = $jp_pos
+							@MSP_CTL_BAR_SET = $jp_pos - $jp_st
+							@MSP_SET = math.timetable(@MSP_CTL_BAR_SET, 0, 100, [0, 255, 0])
+							syscom.set_message_speed(@MSP_SET)
+							@MSState = @MSP_SET
+							counter[@CNoMSP01].reset
+							counter[@CNoMSP02].reset
+							@MSP_TOUCH_STATE03 = @Off
+						case (17)
+							$jp_st = @S_CTL_BAR_MWBG_STPOS01
+							$jp_ed = @S_CTL_BAR_MWBG_EDPOS01 - 10
+							$jp_pos = @ex.f.obj[@ObjSysCF03].@cd[_ObjSysCFTtCtl02].x + $jp_delta * 12
+							if ($jp_pos < $jp_st) { $jp_pos = $jp_st }
+							if ($jp_pos > $jp_ed) { $jp_pos = $jp_ed }
+							@ex.f.obj[@ObjSysCF03].@cd[_ObjSysCFTtCtl02].x = $jp_pos
+							@ex.f.obj[@ObjSysCF03].@cd[_ObjSysCFTtBar02e].clip_right = $jp_pos
+							@WBState01 = $jp_pos - $jp_st
+							syscom.set_filter_color_r(@WBState01)
+							@ex.f.obj[@ObjSysCF03].@cd[_ObjSysCFTtMsgBg00].color_add_r = syscom.get_filter_color_r
+						case (20)
+							$jp_st = @S_CTL_BAR_MWBG_STPOS02
+							$jp_ed = @S_CTL_BAR_MWBG_EDPOS02 - 10
+							$jp_pos = @ex.f.obj[@ObjSysCF03].@cd[_ObjSysCFTtCtl03].x + $jp_delta * 12
+							if ($jp_pos < $jp_st) { $jp_pos = $jp_st }
+							if ($jp_pos > $jp_ed) { $jp_pos = $jp_ed }
+							@ex.f.obj[@ObjSysCF03].@cd[_ObjSysCFTtCtl03].x = $jp_pos
+							@ex.f.obj[@ObjSysCF03].@cd[_ObjSysCFTtBar03e].clip_right = $jp_pos
+							@WBState02 = $jp_pos - $jp_st
+							syscom.set_filter_color_g(@WBState02)
+							@ex.f.obj[@ObjSysCF03].@cd[_ObjSysCFTtMsgBg00].color_add_g = syscom.get_filter_color_g
+						case (23)
+							$jp_st = @S_CTL_BAR_MWBG_STPOS03
+							$jp_ed = @S_CTL_BAR_MWBG_EDPOS03 - 10
+							$jp_pos = @ex.f.obj[@ObjSysCF03].@cd[_ObjSysCFTtCtl04].x + $jp_delta * 12
+							if ($jp_pos < $jp_st) { $jp_pos = $jp_st }
+							if ($jp_pos > $jp_ed) { $jp_pos = $jp_ed }
+							@ex.f.obj[@ObjSysCF03].@cd[_ObjSysCFTtCtl04].x = $jp_pos
+							@ex.f.obj[@ObjSysCF03].@cd[_ObjSysCFTtBar04e].clip_right = $jp_pos
+							@WBState03 = $jp_pos - $jp_st
+							syscom.set_filter_color_b(@WBState03)
+							@ex.f.obj[@ObjSysCF03].@cd[_ObjSysCFTtMsgBg00].color_add_b = syscom.get_filter_color_b
+						case (26)
+							$jp_st = @S_CTL_BAR_MWBG_STPOS04
+							$jp_ed = @S_CTL_BAR_MWBG_EDPOS04 - 10
+							$jp_pos = @ex.f.obj[@ObjSysCF03].@cd[_ObjSysCFTtCtl05].x + $jp_delta * 12
+							if ($jp_pos < $jp_st) { $jp_pos = $jp_st }
+							if ($jp_pos > $jp_ed) { $jp_pos = $jp_ed }
+							@ex.f.obj[@ObjSysCF03].@cd[_ObjSysCFTtCtl05].x = $jp_pos
+							@ex.f.obj[@ObjSysCF03].@cd[_ObjSysCFTtBar05e].clip_right = $jp_pos
+							@WBState04 = $jp_pos - $jp_st
+							syscom.set_filter_color_a(255-@WBState04)
+							@ex.f.obj[@ObjSysCF03].@cd[_ObjSysCFTtMsgBg00].tr = syscom.get_filter_color_a
+						case (31)
+							$jp_st = @S_CTL_BAR_TTIME_STPOS
+							$jp_ed = @S_CTL_BAR_TTIME_EDPOS - 10
+							$jp_pos = @ex.f.obj[@ObjSysCF03].@cd[_ObjSysCFTtCtl06].x + $jp_delta * 10
+							if ($jp_pos < $jp_st) { $jp_pos = $jp_st }
+							if ($jp_pos > $jp_ed) { $jp_pos = $jp_ed }
+							@ex.f.obj[@ObjSysCF03].@cd[_ObjSysCFTtCtl06].x = $jp_pos
+							@ex.f.obj[@ObjSysCF03].@cd[_ObjSysCFTtBar06e].clip_right = $jp_pos
+							@S_CTL_BAR_SET = (($jp_pos - $jp_st) * 25) / 10
+							@TTIME_SET = @S_CTL_BAR_SET
+							syscom.set_auto_mode_moji_wait(@TTIME_SET)
+							@WTIME_SET = (10 * @TTIME_SET) + @STIME_SET
+							$AMNumset
+						case (34)
+							$jp_st = @S_CTL_BAR_STIME_STPOS
+							$jp_ed = @S_CTL_BAR_STIME_EDPOS - 10
+							$jp_pos = @ex.f.obj[@ObjSysCF03].@cd[_ObjSysCFTtCtl07].x + $jp_delta * 10
+							if ($jp_pos < $jp_st) { $jp_pos = $jp_st }
+							if ($jp_pos > $jp_ed) { $jp_pos = $jp_ed }
+							@ex.f.obj[@ObjSysCF03].@cd[_ObjSysCFTtCtl07].x = $jp_pos
+							@ex.f.obj[@ObjSysCF03].@cd[_ObjSysCFTtBar07e].clip_right = $jp_pos
+							@STIME_SET = ($jp_pos - $jp_st) * 25
+							syscom.set_auto_mode_min_wait(@STIME_SET)
+							@WTIME_SET = (10 * @TTIME_SET) + @STIME_SET
+							$AMNumset
+					}
+				}
+				elseif (@SysCFPage == 2)	{
+					if (@MSCHK >= 90 && @MSCHK <= 111)	{
+						$jp_cv_idx = @MSCHK - 90
+						$jp_cv_col = $jp_cv_idx % 6
+						$jp_st = 701 + $jp_cv_col * 88
+						$jp_ed = $jp_st + 64
+						$jp_pos = @ex.f.obj[@ObjSysCF04].@cd[_ObjSysCFSndCVCtrl01 + $jp_cv_idx].x + $jp_delta * 4
+						if ($jp_pos < $jp_st) { $jp_pos = $jp_st }
+						if ($jp_pos > $jp_ed) { $jp_pos = $jp_ed }
+						@ex.f.obj[@ObjSysCF04].@cd[_ObjSysCFSndCVCtrl01 + $jp_cv_idx].x = $jp_pos
+						@ex.f.obj[@ObjSysCF04].@cd[_ObjSysCFSndCVBar01e + $jp_cv_idx].clip_right = $jp_pos
+						$jp_sval = ($jp_pos - $jp_st) * 4
+						if ($jp_sval > 255) { $jp_sval = 255 }
+						syscom.set_charakoe_volume($jp_cv_idx + 1, $jp_sval)
+					}
+					else	{
+						switch (@MSCHK)	{
+							case (10)
+								$jp_st = @S_CTL_BAR_VOL_ALL_STPOS
+								$jp_ed = @S_CTL_BAR_VOL_ALL_EDPOS - 10
+								$jp_pos = @ex.f.obj[@ObjSysCF04].@cd[_ObjSysCFSndVolCtl01].x + $jp_delta * 12
+								if ($jp_pos < $jp_st) { $jp_pos = $jp_st }
+								if ($jp_pos > $jp_ed) { $jp_pos = $jp_ed }
+								@ex.f.obj[@ObjSysCF04].@cd[_ObjSysCFSndVolCtl01].x = $jp_pos
+								@ex.f.obj[@ObjSysCF04].@cd[_ObjSysCFSndVolBar01e].clip_right = $jp_pos
+								syscom.set_all_volume($jp_pos - $jp_st)
+							case (14)
+								$jp_st = @S_CTL_BAR_VOL_BGM_STPOS
+								$jp_ed = @S_CTL_BAR_VOL_BGM_EDPOS - 10
+								$jp_pos = @ex.f.obj[@ObjSysCF04].@cd[_ObjSysCFSndVolCtl02].x + $jp_delta * 12
+								if ($jp_pos < $jp_st) { $jp_pos = $jp_st }
+								if ($jp_pos > $jp_ed) { $jp_pos = $jp_ed }
+								@ex.f.obj[@ObjSysCF04].@cd[_ObjSysCFSndVolCtl02].x = $jp_pos
+								@ex.f.obj[@ObjSysCF04].@cd[_ObjSysCFSndVolBar02e].clip_right = $jp_pos
+								syscom.set_bgm_volume($jp_pos - $jp_st)
+							case (18)
+								$jp_st = @S_CTL_BAR_VOL_BFADE_STPOS
+								$jp_ed = @S_CTL_BAR_VOL_BFADE_EDPOS - 10
+								$jp_pos = @ex.f.obj[@ObjSysCF04].@cd[_ObjSysCFSndVolCtl03].x + $jp_delta * 12
+								if ($jp_pos < $jp_st) { $jp_pos = $jp_st }
+								if ($jp_pos > $jp_ed) { $jp_pos = $jp_ed }
+								@ex.f.obj[@ObjSysCF04].@cd[_ObjSysCFSndVolCtl03].x = $jp_pos
+								@ex.f.obj[@ObjSysCF04].@cd[_ObjSysCFSndVolBar03e].clip_right = $jp_pos
+								syscom.set_bgmfade_volume($jp_pos - $jp_st)
+							case (22)
+								$jp_st = @S_CTL_BAR_VOL_VOICE_STPOS
+								$jp_ed = @S_CTL_BAR_VOL_VOICE_EDPOS - 10
+								$jp_pos = @ex.f.obj[@ObjSysCF04].@cd[_ObjSysCFSndVolCtl04].x + $jp_delta * 12
+								if ($jp_pos < $jp_st) { $jp_pos = $jp_st }
+								if ($jp_pos > $jp_ed) { $jp_pos = $jp_ed }
+								@ex.f.obj[@ObjSysCF04].@cd[_ObjSysCFSndVolCtl04].x = $jp_pos
+								@ex.f.obj[@ObjSysCF04].@cd[_ObjSysCFSndVolBar04e].clip_right = $jp_pos
+								syscom.set_koe_volume($jp_pos - $jp_st)
+							case (26)
+								$jp_st = @S_CTL_BAR_VOL_SE_STPOS
+								$jp_ed = @S_CTL_BAR_VOL_SE_EDPOS - 10
+								$jp_pos = @ex.f.obj[@ObjSysCF04].@cd[_ObjSysCFSndVolCtl05].x + $jp_delta * 12
+								if ($jp_pos < $jp_st) { $jp_pos = $jp_st }
+								if ($jp_pos > $jp_ed) { $jp_pos = $jp_ed }
+								@ex.f.obj[@ObjSysCF04].@cd[_ObjSysCFSndVolCtl05].x = $jp_pos
+								@ex.f.obj[@ObjSysCF04].@cd[_ObjSysCFSndVolBar05e].clip_right = $jp_pos
+								syscom.set_pcm_volume($jp_pos - $jp_st)
+							case (30)
+								$jp_st = @S_CTL_BAR_VOL_SYS_STPOS
+								$jp_ed = @S_CTL_BAR_VOL_SYS_EDPOS - 10
+								$jp_pos = @ex.f.obj[@ObjSysCF04].@cd[_ObjSysCFSndVolCtl06].x + $jp_delta * 12
+								if ($jp_pos < $jp_st) { $jp_pos = $jp_st }
+								if ($jp_pos > $jp_ed) { $jp_pos = $jp_ed }
+								@ex.f.obj[@ObjSysCF04].@cd[_ObjSysCFSndVolCtl06].x = $jp_pos
+								@ex.f.obj[@ObjSysCF04].@cd[_ObjSysCFSndVolBar06e].clip_right = $jp_pos
+								syscom.set_se_volume($jp_pos - $jp_st)
+							case (34)
+								$jp_st = @S_CTL_BAR_VOL_MOV_STPOS
+								$jp_ed = @S_CTL_BAR_VOL_MOV_EDPOS - 10
+								$jp_pos = @ex.f.obj[@ObjSysCF04].@cd[_ObjSysCFSndVolCtl07].x + $jp_delta * 12
+								if ($jp_pos < $jp_st) { $jp_pos = $jp_st }
+								if ($jp_pos > $jp_ed) { $jp_pos = $jp_ed }
+								@ex.f.obj[@ObjSysCF04].@cd[_ObjSysCFSndVolCtl07].x = $jp_pos
+								@ex.f.obj[@ObjSysCF04].@cd[_ObjSysCFSndVolBar07e].clip_right = $jp_pos
+								syscom.set_mov_volume($jp_pos - $jp_st)
+						}
+					}
+				}
+			}
+		}
+
+		// 手柄 LB/RB 快捷切换标签页
+		if ($$jp_is_active == 1)	{
+			$jp_lb = $$jp_lb
+			$jp_rb = $$jp_rb
+			if ($jp_lb == 1)	{
+				@se_play(001)
+				$cf_jp_slider_edit = 0
+				@SysCFPagePrev = @SysCFPage
+				@SysCFPage -= 1
+				if (@SysCFPage < 0) { @SysCFPage = 2 }
+				@SysCFLastPage = @SysCFPage
+				@SysCFPageCSpd = @On
+				@SysCFPageChange = @On
+				break
+			}
+			elseif ($jp_rb == 1)	{
+				@se_play(001)
+				$cf_jp_slider_edit = 0
+				@SysCFPagePrev = @SysCFPage
+				@SysCFPage += 1
+				if (@SysCFPage > 2) { @SysCFPage = 0 }
+				@SysCFLastPage = @SysCFPage
+				@SysCFPageCSpd = @On
+				@SysCFPageChange = @On
+				break
+			}
 		}
 
 		// Ｃｔｌ専用処理
@@ -2028,6 +2521,164 @@ return
 			@ex.f.obj[@ObjSysCF03].@cd[_ObjSysCFTtMsg00].clip_bottom = 720
 		}
 
+		// 汉化版添加：手柄焦点高亮（已选标签/单选按钮及滑块）
+		for ($jp_i = 0, $jp_i < 3, $jp_i += 1)	{
+			@ex.f.obj[@ObjSysCF01].@cd[_ObjSysCFBtn01 + $jp_i].bright = 0
+		}
+		if (@SysCFPage == 0)	{
+			@ex.f.obj[@ObjSysCF02].@cd[_ObjSysCFWindow01].bright = 0
+			@ex.f.obj[@ObjSysCF02].@cd[_ObjSysCFWindow02].bright = 0
+			@ex.f.obj[@ObjSysCF02].@cd[_ObjSysCFLocation01].bright = 0
+			@ex.f.obj[@ObjSysCF02].@cd[_ObjSysCFLocation02].bright = 0
+			@ex.f.obj[@ObjSysCF02].@cd[_ObjSysCFBsFadeMode01].bright = 0
+			@ex.f.obj[@ObjSysCF02].@cd[_ObjSysCFBsFadeMode03].bright = 0
+			@ex.f.obj[@ObjSysCF02].@cd[_ObjSysCFBgFadeMode01].bright = 0
+			@ex.f.obj[@ObjSysCF02].@cd[_ObjSysCFBgFadeMode03].bright = 0
+			@ex.f.obj[@ObjSysCF02].@cd[_ObjSysCFEvFadeMode01].bright = 0
+			@ex.f.obj[@ObjSysCF02].@cd[_ObjSysCFEvFadeMode03].bright = 0
+			@ex.f.obj[@ObjSysCF02].@cd[_ObjSysCFMwFadeMode01].bright = 0
+			@ex.f.obj[@ObjSysCF02].@cd[_ObjSysCFMwFadeMode03].bright = 0
+			@ex.f.obj[@ObjSysCF02].@cd[_ObjSysCFMeFadeMode01].bright = 0
+			@ex.f.obj[@ObjSysCF02].@cd[_ObjSysCFMeFadeMode03].bright = 0
+			@ex.f.obj[@ObjSysCF02].@cd[_ObjSysCFDSBtn01].bright = 0
+			@ex.f.obj[@ObjSysCF02].@cd[_ObjSysCFDSBtn02].bright = 0
+			@ex.f.obj[@ObjSysCF02].@cd[_ObjSysCFMSSkipBtn01].bright = 0
+			@ex.f.obj[@ObjSysCF02].@cd[_ObjSysCFMSSkipBtn02].bright = 0
+			@ex.f.obj[@ObjSysCF02].@cd[_ObjSysCFASaveBtn01].bright = 0
+			@ex.f.obj[@ObjSysCF02].@cd[_ObjSysCFASaveBtn02].bright = 0
+			@ex.f.obj[@ObjSysCF02].@cd[_ObjSysCFResultBtn01].bright = 0
+			@ex.f.obj[@ObjSysCF02].@cd[_ObjSysCFResultBtn02].bright = 0
+			for ($jp_i = 0, $jp_i < 5, $jp_i += 1)	{
+				@ex.f.obj[@ObjSysCF02].@cd[_ObjSysCFRClickBtn01 + $jp_i].bright = 0
+			}
+			if ($$jp_is_active == 1)	{
+				if (@MSCHK == 0)	{ @ex.f.obj[@ObjSysCF01].@cd[_ObjSysCFBtn01].bright = 80 }
+				elseif (@MSCHK == 9 && @WWSizeState == @Off)	{ @ex.f.obj[@ObjSysCF02].@cd[_ObjSysCFWindow01].bright = 80 }
+				elseif (@MSCHK == 10 && @WWSizeState == @On)	{ @ex.f.obj[@ObjSysCF02].@cd[_ObjSysCFWindow02].bright = 80 }
+				elseif (@MSCHK == 12 && @SpotDispState == @On)	{ @ex.f.obj[@ObjSysCF02].@cd[_ObjSysCFLocation01].bright = 80 }
+				elseif (@MSCHK == 13 && @SpotDispState == @Off)	{ @ex.f.obj[@ObjSysCF02].@cd[_ObjSysCFLocation02].bright = 80 }
+				elseif (@MSCHK == 14 && @BsFadeState == @Def)	{ @ex.f.obj[@ObjSysCF02].@cd[_ObjSysCFBsFadeMode01].bright = 80 }
+				elseif (@MSCHK == 15 && @BsFadeState == @Inst)	{ @ex.f.obj[@ObjSysCF02].@cd[_ObjSysCFBsFadeMode03].bright = 80 }
+				elseif (@MSCHK == 16 && @BgFadeState == @Def)	{ @ex.f.obj[@ObjSysCF02].@cd[_ObjSysCFBgFadeMode01].bright = 80 }
+				elseif (@MSCHK == 17 && @BgFadeState == @Inst)	{ @ex.f.obj[@ObjSysCF02].@cd[_ObjSysCFBgFadeMode03].bright = 80 }
+				elseif (@MSCHK == 18 && @EvFadeState == @Def)	{ @ex.f.obj[@ObjSysCF02].@cd[_ObjSysCFEvFadeMode01].bright = 80 }
+				elseif (@MSCHK == 19 && @EvFadeState == @Inst)	{ @ex.f.obj[@ObjSysCF02].@cd[_ObjSysCFEvFadeMode03].bright = 80 }
+				elseif (@MSCHK == 20 && @MwFadeState == @Def)	{ @ex.f.obj[@ObjSysCF02].@cd[_ObjSysCFMwFadeMode01].bright = 80 }
+				elseif (@MSCHK == 21 && @MwFadeState == @Inst)	{ @ex.f.obj[@ObjSysCF02].@cd[_ObjSysCFMwFadeMode03].bright = 80 }
+				elseif (@MSCHK == 22 && @MeFadeState == @Def)	{ @ex.f.obj[@ObjSysCF02].@cd[_ObjSysCFMeFadeMode01].bright = 80 }
+				elseif (@MSCHK == 23 && @MeFadeState == @Inst)	{ @ex.f.obj[@ObjSysCF02].@cd[_ObjSysCFMeFadeMode03].bright = 80 }
+				elseif (@MSCHK == 24 && @EmDispState == @On)	{ @ex.f.obj[@ObjSysCF02].@cd[_ObjSysCFDSBtn01].bright = 80 }
+				elseif (@MSCHK == 25 && @EmDispState == @Off)	{ @ex.f.obj[@ObjSysCF02].@cd[_ObjSysCFDSBtn02].bright = 80 }
+				elseif (@MSCHK == 26 && @MsgSkipState == @Off)	{ @ex.f.obj[@ObjSysCF02].@cd[_ObjSysCFMSSkipBtn01].bright = 80 }
+				elseif (@MSCHK == 27 && @MsgSkipState == @On)	{ @ex.f.obj[@ObjSysCF02].@cd[_ObjSysCFMSSkipBtn02].bright = 80 }
+				elseif (@MSCHK == 28 && @EsAutoSave == @On)	{ @ex.f.obj[@ObjSysCF02].@cd[_ObjSysCFASaveBtn01].bright = 80 }
+				elseif (@MSCHK == 29 && @EsAutoSave == @Off)	{ @ex.f.obj[@ObjSysCF02].@cd[_ObjSysCFASaveBtn02].bright = 80 }
+				elseif (@MSCHK == 46 && @実績獲得表示する == @On)	{ @ex.f.obj[@ObjSysCF02].@cd[_ObjSysCFResultBtn01].bright = 80 }
+				elseif (@MSCHK == 47 && @実績獲得表示する == @Off)	{ @ex.f.obj[@ObjSysCF02].@cd[_ObjSysCFResultBtn02].bright = 80 }
+				elseif (@MSCHK >= 30 && @MSCHK <= 34 && @MRActionState == (@MSCHK - 30))	{ @ex.f.obj[@ObjSysCF02].@cd[_ObjSysCFRClickBtn01 + (@MSCHK - 30)].bright = 80 }
+			}
+		}
+		elseif (@SysCFPage == 1)	{
+			@ex.f.obj[@ObjSysCF03].@cd[_ObjSysCFTtBtn01].bright = 0
+			@ex.f.obj[@ObjSysCF03].@cd[_ObjSysCFTtBtn02].bright = 0
+			@ex.f.obj[@ObjSysCF03].@cd[_ObjSysCFTtBar01].bright = 0
+			@ex.f.obj[@ObjSysCF03].@cd[_ObjSysCFTtBar01e].bright = 0
+			@ex.f.obj[@ObjSysCF03].@cd[_ObjSysCFTtCtl01].bright = 0
+			@ex.f.obj[@ObjSysCF03].@cd[_ObjSysCFTtBar02].bright = 0
+			@ex.f.obj[@ObjSysCF03].@cd[_ObjSysCFTtBar02e].bright = 0
+			@ex.f.obj[@ObjSysCF03].@cd[_ObjSysCFTtCtl02].bright = 0
+			@ex.f.obj[@ObjSysCF03].@cd[_ObjSysCFTtBar03].bright = 0
+			@ex.f.obj[@ObjSysCF03].@cd[_ObjSysCFTtBar03e].bright = 0
+			@ex.f.obj[@ObjSysCF03].@cd[_ObjSysCFTtCtl03].bright = 0
+			@ex.f.obj[@ObjSysCF03].@cd[_ObjSysCFTtBar04].bright = 0
+			@ex.f.obj[@ObjSysCF03].@cd[_ObjSysCFTtBar04e].bright = 0
+			@ex.f.obj[@ObjSysCF03].@cd[_ObjSysCFTtCtl04].bright = 0
+			@ex.f.obj[@ObjSysCF03].@cd[_ObjSysCFTtBar05].bright = 0
+			@ex.f.obj[@ObjSysCF03].@cd[_ObjSysCFTtBar05e].bright = 0
+			@ex.f.obj[@ObjSysCF03].@cd[_ObjSysCFTtCtl05].bright = 0
+			@ex.f.obj[@ObjSysCF03].@cd[_ObjSysCFTtBar06].bright = 0
+			@ex.f.obj[@ObjSysCF03].@cd[_ObjSysCFTtBar06e].bright = 0
+			@ex.f.obj[@ObjSysCF03].@cd[_ObjSysCFTtCtl06].bright = 0
+			@ex.f.obj[@ObjSysCF03].@cd[_ObjSysCFTtBar07].bright = 0
+			@ex.f.obj[@ObjSysCF03].@cd[_ObjSysCFTtBar07e].bright = 0
+			@ex.f.obj[@ObjSysCF03].@cd[_ObjSysCFTtCtl07].bright = 0
+			if ($$jp_is_active == 1)	{
+				if (@MSCHK == 1)	{ @ex.f.obj[@ObjSysCF01].@cd[_ObjSysCFBtn02].bright = 80 }
+				elseif (@MSCHK == 9 && @UseFontState == @FontA)	{ @ex.f.obj[@ObjSysCF03].@cd[_ObjSysCFTtBtn01].bright = 80 }
+				elseif (@MSCHK == 10 && @UseFontState == @FontB)	{ @ex.f.obj[@ObjSysCF03].@cd[_ObjSysCFTtBtn02].bright = 80 }
+				elseif (@MSCHK == 13 || @MSCHK == 17 || @MSCHK == 20 || @MSCHK == 23 || @MSCHK == 26 || @MSCHK == 31 || @MSCHK == 34)	{
+					switch (@MSCHK)	{
+						case (13) $jp_cv_idx = _ObjSysCFTtBar01
+						case (17) $jp_cv_idx = _ObjSysCFTtBar02
+						case (20) $jp_cv_idx = _ObjSysCFTtBar03
+						case (23) $jp_cv_idx = _ObjSysCFTtBar04
+						case (26) $jp_cv_idx = _ObjSysCFTtBar05
+						case (31) $jp_cv_idx = _ObjSysCFTtBar06
+						case (34) $jp_cv_idx = _ObjSysCFTtBar07
+					}
+					if ($cf_jp_slider_edit == 1)	{
+						@ex.f.obj[@ObjSysCF03].@cd[$jp_cv_idx].bright = 100
+						@ex.f.obj[@ObjSysCF03].@cd[$jp_cv_idx + 2].bright = 120
+						@ex.f.obj[@ObjSysCF03].@cd[$jp_cv_idx + 1].patno = @MSBTN_PUSH
+						@ex.f.obj[@ObjSysCF03].@cd[$jp_cv_idx + 1].bright = 120
+					}
+					else	{
+						@ex.f.obj[@ObjSysCF03].@cd[$jp_cv_idx].bright = 50
+						@ex.f.obj[@ObjSysCF03].@cd[$jp_cv_idx + 2].bright = 50
+					}
+				}
+			}
+		}
+		elseif (@SysCFPage == 2)	{
+			for ($jp_i = 0, $jp_i < 7, $jp_i += 1)	{
+				@ex.f.obj[@ObjSysCF04].@cd[_ObjSysCFSndVolBar01 + $jp_i * 4].bright = 0
+				@ex.f.obj[@ObjSysCF04].@cd[_ObjSysCFSndVolBar01e + $jp_i * 4].bright = 0
+				@ex.f.obj[@ObjSysCF04].@cd[_ObjSysCFSndVolCtl01 + $jp_i * 4].bright = 0
+			}
+			for ($jp_i = 0, $jp_i < 22, $jp_i += 1)	{
+				@ex.f.obj[@ObjSysCF04].@cd[_ObjSysCFSndCVBar01 + $jp_i].bright = 0
+				@ex.f.obj[@ObjSysCF04].@cd[_ObjSysCFSndCVBar01e + $jp_i].bright = 0
+				@ex.f.obj[@ObjSysCF04].@cd[_ObjSysCFSndCVCtrl01 + $jp_i].bright = 0
+			}
+			if ($$jp_is_active == 1)	{
+				if (@MSCHK == 2)	{ @ex.f.obj[@ObjSysCF01].@cd[_ObjSysCFBtn03].bright = 80 }
+				elseif (@MSCHK == 10 || @MSCHK == 14 || @MSCHK == 18 || @MSCHK == 22 || @MSCHK == 26 || @MSCHK == 30 || @MSCHK == 34)	{
+					switch (@MSCHK)	{
+						case (10) $jp_cv_idx = _ObjSysCFSndVolBar01
+						case (14) $jp_cv_idx = _ObjSysCFSndVolBar02
+						case (18) $jp_cv_idx = _ObjSysCFSndVolBar03
+						case (22) $jp_cv_idx = _ObjSysCFSndVolBar04
+						case (26) $jp_cv_idx = _ObjSysCFSndVolBar05
+						case (30) $jp_cv_idx = _ObjSysCFSndVolBar06
+						case (34) $jp_cv_idx = _ObjSysCFSndVolBar07
+					}
+					if ($cf_jp_slider_edit == 1)	{
+						@ex.f.obj[@ObjSysCF04].@cd[$jp_cv_idx].bright = 100
+						@ex.f.obj[@ObjSysCF04].@cd[$jp_cv_idx + 2].bright = 120
+						@ex.f.obj[@ObjSysCF04].@cd[$jp_cv_idx + 1].patno = @MSBTN_PUSH
+						@ex.f.obj[@ObjSysCF04].@cd[$jp_cv_idx + 1].bright = 120
+					}
+					else	{
+						@ex.f.obj[@ObjSysCF04].@cd[$jp_cv_idx].bright = 50
+						@ex.f.obj[@ObjSysCF04].@cd[$jp_cv_idx + 2].bright = 50
+					}
+				}
+				elseif (@MSCHK >= 90 && @MSCHK <= 111)	{
+					$jp_cv_idx = @MSCHK - 90
+					if ($cf_jp_slider_edit == 1)	{
+						@ex.f.obj[@ObjSysCF04].@cd[_ObjSysCFSndCVBar01 + $jp_cv_idx].bright = 100
+						@ex.f.obj[@ObjSysCF04].@cd[_ObjSysCFSndCVBar01e + $jp_cv_idx].bright = 120
+						@ex.f.obj[@ObjSysCF04].@cd[_ObjSysCFSndCVCtrl01 + $jp_cv_idx].patno = @MSBTN_PUSH
+						@ex.f.obj[@ObjSysCF04].@cd[_ObjSysCFSndCVCtrl01 + $jp_cv_idx].bright = 120
+					}
+					else	{
+						@ex.f.obj[@ObjSysCF04].@cd[_ObjSysCFSndCVBar01 + $jp_cv_idx].bright = 50
+						@ex.f.obj[@ObjSysCF04].@cd[_ObjSysCFSndCVBar01e + $jp_cv_idx].bright = 50
+					}
+				}
+			}
+		}
+
 		// 状態表示
 		input.next
 		disp
@@ -2053,10 +2704,57 @@ return
 				@SysCFPageChange = @On
 				break
 			}
+			// 汉化版添加：已激活的标签或单选按钮被手柄聚焦时，按 A 不重复刷新/发声
+			if (@MSCHK == @SysCFPage)	{
+				continue
+			}
+			if (@SysCFPage == 0)	{
+				$jp_is_active_btn = 0
+				if (@MSCHK == 9 && @WWSizeState == @Off)	{ $jp_is_active_btn = 1 }
+				elseif (@MSCHK == 10 && @WWSizeState == @On)	{ $jp_is_active_btn = 1 }
+				elseif (@MSCHK == 12 && @SpotDispState == @On)	{ $jp_is_active_btn = 1 }
+				elseif (@MSCHK == 13 && @SpotDispState == @Off)	{ $jp_is_active_btn = 1 }
+				elseif (@MSCHK == 14 && @BsFadeState == @Def)	{ $jp_is_active_btn = 1 }
+				elseif (@MSCHK == 15 && @BsFadeState == @Inst)	{ $jp_is_active_btn = 1 }
+				elseif (@MSCHK == 16 && @BgFadeState == @Def)	{ $jp_is_active_btn = 1 }
+				elseif (@MSCHK == 17 && @BgFadeState == @Inst)	{ $jp_is_active_btn = 1 }
+				elseif (@MSCHK == 18 && @EvFadeState == @Def)	{ $jp_is_active_btn = 1 }
+				elseif (@MSCHK == 19 && @EvFadeState == @Inst)	{ $jp_is_active_btn = 1 }
+				elseif (@MSCHK == 20 && @MwFadeState == @Def)	{ $jp_is_active_btn = 1 }
+				elseif (@MSCHK == 21 && @MwFadeState == @Inst)	{ $jp_is_active_btn = 1 }
+				elseif (@MSCHK == 22 && @MeFadeState == @Def)	{ $jp_is_active_btn = 1 }
+				elseif (@MSCHK == 23 && @MeFadeState == @Inst)	{ $jp_is_active_btn = 1 }
+				elseif (@MSCHK == 24 && @EmDispState == @On)	{ $jp_is_active_btn = 1 }
+				elseif (@MSCHK == 25 && @EmDispState == @Off)	{ $jp_is_active_btn = 1 }
+				elseif (@MSCHK == 26 && @MsgSkipState == @Off)	{ $jp_is_active_btn = 1 }
+				elseif (@MSCHK == 27 && @MsgSkipState == @On)	{ $jp_is_active_btn = 1 }
+				elseif (@MSCHK == 28 && @EsAutoSave == @On)	{ $jp_is_active_btn = 1 }
+				elseif (@MSCHK == 29 && @EsAutoSave == @Off)	{ $jp_is_active_btn = 1 }
+				elseif (@MSCHK == 46 && @実績獲得表示する == @On)	{ $jp_is_active_btn = 1 }
+				elseif (@MSCHK == 47 && @実績獲得表示する == @Off)	{ $jp_is_active_btn = 1 }
+				elseif (@MSCHK >= 30 && @MSCHK <= 34 && @MRActionState == (@MSCHK - 30))	{ $jp_is_active_btn = 1 }
+				if ($jp_is_active_btn == 1)	{ continue }
+			}
+			elseif (@SysCFPage == 1)	{
+				if ((@MSCHK == 9 && @UseFontState == @FontA) || (@MSCHK == 10 && @UseFontState == @FontB))	{
+					continue
+				}
+			}
+			elseif (@SysCFPage == 2 && $$jp_is_active == 1)	{
+				if (@MSCHK == 10)	{ syscom.set_sound_volume(31, syscom.get_all_volume) pcmch[15].play(MN_SS_SE12, volume_type = 31) continue }
+				elseif (@MSCHK == 14)	{ syscom.set_sound_volume(31, syscom.get_bgm_volume) pcmch[15].play(MN_SS_SE12, volume_type = 31) continue }
+				elseif (@MSCHK == 18)	{ syscom.set_sound_volume(31, syscom.get_bgmfade_volume) pcmch[15].play(MN_SS_SE12, volume_type = 31) continue }
+				elseif (@MSCHK == 22)	{ syscom.set_sound_volume(31, syscom.get_koe_volume) pcmch[15].play(MN_SS_SE12, volume_type = 31) continue }
+				elseif (@MSCHK == 26)	{ syscom.set_sound_volume(31, syscom.get_pcm_volume) pcmch[15].play(MN_SS_SE12, volume_type = 31) continue }
+				elseif (@MSCHK == 30)	{ syscom.set_sound_volume(31, syscom.get_se_volume) pcmch[15].play(MN_SS_SE12, volume_type = 31) continue }
+				elseif (@MSCHK == 34)	{ syscom.set_sound_volume(31, syscom.get_mov_volume) pcmch[15].play(MN_SS_SE12, volume_type = 31) continue }
+				elseif (@MSCHK >= 90 && @MSCHK <= 111)	{ $CvTestplay(46 + (@MSCHK - 90)) continue }
+			}
 			switch (@MSCHK)	{
 				case (0)
 					// システムボタン
 					@se_play(001)
+					$cf_jp_slider_edit = 0
 					@SysCFPagePrev = @SysCFPage
 					@SysCFPage = 0
 					// ページ切り替え判定
@@ -2065,6 +2763,7 @@ return
 				case (1)
 					// テキストボタン
 					@se_play(001)
+					$cf_jp_slider_edit = 0
 					@SysCFPagePrev = @SysCFPage
 					@SysCFPage = 1
 					// ページ切り替え判定
@@ -2073,6 +2772,7 @@ return
 				case (2)
 					// サウンドボタン
 					@se_play(001)
+					$cf_jp_slider_edit = 0
 					@SysCFPagePrev = @SysCFPage
 					@SysCFPage = 2
 					// ページ切り替え判定
@@ -2973,50 +3673,52 @@ command $TTSlideBar(property $Slider_num : int, property $ctl_num : int)
 			@S_CTL_BAR_CTLNUM(111)
 			@S_CTL_BAR_BARNUM($ctl_num)
 	}
-	// Ｃｔｌ
-	if (@ObjBtnState[+@S_CTL_BAR_CTLSTATE] == @MSBTN_PUSH)	{
-		if (@S_CTL_BAR_ACTIVE == @Off)	{
-			@S_CTL_BAR_CTLACTIVE = @On
-			@S_CTL_BAR_CTLPOS_PREV = @S_CTL_BAR_POS
-			@S_CTL_BAR_ACTIVE = @On
-			@MX_PREV = @MX
-		}
-		elseif (@S_CTL_BAR_ACTIVE == @On)	{
-			if (@MX_PREV != @MX)	{
-				if ((@S_CTL_BAR_CTLPOS >= @S_CTL_BAR_STPOS) || (@S_CTL_BAR_CTLPOS <= @S_CTL_BAR_EDPOS))	{
-					@S_CTL_BAR_CTLPOS = @S_CTL_BAR_CTLPOS_PREV - (@MX_PREV-@MX)
-					@ex.f.obj[@S_CTL_BAR_OBJSTATE].@cd[@S_CTL_BAR].x = @S_CTL_BAR_CTLPOS
-					if (@S_CTL_BAR_CTLPOS >= @S_CTL_BAR_EDPOS)	{
-						@ex.f.obj[@S_CTL_BAR_OBJSTATE].@cd[@S_CTL_BAR].x = @S_CTL_BAR_EDPOS
-						@S_CTL_BAR_CTLPOS = @S_CTL_BAR_EDPOS
+	if ($$jp_is_active == 0)	{
+		// Ｃｔｌ
+		if (@ObjBtnState[+@S_CTL_BAR_CTLSTATE] == @MSBTN_PUSH)	{
+			if (@S_CTL_BAR_ACTIVE == @Off)	{
+				@S_CTL_BAR_CTLACTIVE = @On
+				@S_CTL_BAR_CTLPOS_PREV = @S_CTL_BAR_POS
+				@S_CTL_BAR_ACTIVE = @On
+				@MX_PREV = @MX
+			}
+			elseif (@S_CTL_BAR_ACTIVE == @On)	{
+				if (@MX_PREV != @MX)	{
+					if ((@S_CTL_BAR_CTLPOS >= @S_CTL_BAR_STPOS) || (@S_CTL_BAR_CTLPOS <= @S_CTL_BAR_EDPOS))	{
+						@S_CTL_BAR_CTLPOS = @S_CTL_BAR_CTLPOS_PREV - (@MX_PREV-@MX)
+						@ex.f.obj[@S_CTL_BAR_OBJSTATE].@cd[@S_CTL_BAR].x = @S_CTL_BAR_CTLPOS
+						if (@S_CTL_BAR_CTLPOS >= @S_CTL_BAR_EDPOS)	{
+							@ex.f.obj[@S_CTL_BAR_OBJSTATE].@cd[@S_CTL_BAR].x = @S_CTL_BAR_EDPOS
+							@S_CTL_BAR_CTLPOS = @S_CTL_BAR_EDPOS
+						}
+						elseif(@S_CTL_BAR_CTLPOS <= @S_CTL_BAR_STPOS)	{
+							@ex.f.obj[@S_CTL_BAR_OBJSTATE].@cd[@S_CTL_BAR].x = @S_CTL_BAR_STPOS
+							@S_CTL_BAR_CTLPOS = @S_CTL_BAR_STPOS
+						}
+						@S_CTL_BAR_POS = @S_CTL_BAR_CTLPOS
 					}
-					elseif(@S_CTL_BAR_CTLPOS <= @S_CTL_BAR_STPOS)	{
-						@ex.f.obj[@S_CTL_BAR_OBJSTATE].@cd[@S_CTL_BAR].x = @S_CTL_BAR_STPOS
-						@S_CTL_BAR_CTLPOS = @S_CTL_BAR_STPOS
+					if (@MX_PREV == @MX)	{
+						@S_CTL_BAR_ACTIVE = @Off
 					}
-					@S_CTL_BAR_POS = @S_CTL_BAR_CTLPOS
-				}
-				if (@MX_PREV == @MX)	{
-					@S_CTL_BAR_ACTIVE = @Off
 				}
 			}
 		}
-	}
-	// ＢＡＲ
-	elseif (@ObjBtnState[+@S_CTL_BAR_BARSTATE] == @MSBTN_PUSH)	{
-		@MX_PREV = @MX
-		if (@MX_PREV < (@S_CTL_BAR_STPOS + (@S_CTR_BAR_POS_DEFULT00 / 2)))	{
-			@ex.f.obj[@S_CTL_BAR_OBJSTATE].@cd[@S_CTL_BAR].x = @S_CTL_BAR_STPOS
-		}
-		elseif (@MX_PREV > (@S_CTL_BAR_EDPOS + (@S_CTR_BAR_POS_DEFULT00 / 2)))	{
-			@ex.f.obj[@S_CTL_BAR_OBJSTATE].@cd[@S_CTL_BAR].x = @S_CTL_BAR_EDPOS
-		}
-		else	{
-			@ex.f.obj[@S_CTL_BAR_OBJSTATE].@cd[@S_CTL_BAR].x = @MX_PREV - (@S_CTR_BAR_POS_DEFULT00 / 2)
-		}
-		@MS_STATE = @MSBTN_INIT
-		if (@MX_PREV == @MX)	{
-			@S_CTL_BAR_ACTIVE = @Off
+		// ＢＡＲ
+		elseif (@ObjBtnState[+@S_CTL_BAR_BARSTATE] == @MSBTN_PUSH)	{
+			@MX_PREV = @MX
+			if (@MX_PREV < (@S_CTL_BAR_STPOS + (@S_CTR_BAR_POS_DEFULT00 / 2)))	{
+				@ex.f.obj[@S_CTL_BAR_OBJSTATE].@cd[@S_CTL_BAR].x = @S_CTL_BAR_STPOS
+			}
+			elseif (@MX_PREV > (@S_CTL_BAR_EDPOS + (@S_CTR_BAR_POS_DEFULT00 / 2)))	{
+				@ex.f.obj[@S_CTL_BAR_OBJSTATE].@cd[@S_CTL_BAR].x = @S_CTL_BAR_EDPOS
+			}
+			else	{
+				@ex.f.obj[@S_CTL_BAR_OBJSTATE].@cd[@S_CTL_BAR].x = @MX_PREV - (@S_CTR_BAR_POS_DEFULT00 / 2)
+			}
+			@MS_STATE = @MSBTN_INIT
+			if (@MX_PREV == @MX)	{
+				@S_CTL_BAR_ACTIVE = @Off
+			}
 		}
 	}
 
@@ -3233,6 +3935,10 @@ command $sys_return_cf(property $game_state : int)
 
 		// マウス初期化
 		//@MouseBtnInit(@MsCheck,@MsCheckPreview,@MsState,@MsStatePreview,@MsBtnState,@MenuSel)
+		property $jp_saved : int
+		property $jp_res : int
+		$jp_saved = $cf_jp_focus
+		$$jp_begin(201, 1)
 		@MouseBtnInit
 		while (1)	{ // 0
 
@@ -3255,6 +3961,20 @@ command $sys_return_cf(property $game_state : int)
 			@exif_(@Off, @Off, 200, @ObjSysCF05, _ObjSysCFConfBtn01)
 			@exif_(@Off, @Off, 201, @ObjSysCF05, _ObjSysCFConfBtn02)
 			@exif_(@Off, @Off, 202, @ObjSysCF05, _ObjSysCFConfChk00)
+
+			// 汉化版添加：手柄导航确认弹窗
+			$$jp_clear
+			$$jp_add(200, 720, 340)
+			$$jp_add(201, 915, 340)
+			$$jp_add(202, 1130, 355)
+			$jp_res = $$jp_step
+			if ($jp_res >= 0)	{
+				@MSCHK = $jp_res
+				if ($$jp_guard_active == 1)	{
+					@MS_STATE = @MSBTN_INIT
+					input.clear
+				}
+			}
 
 			// マウスボタン入力判定
 			$MsBtnInputDecide
@@ -3298,6 +4018,8 @@ command $sys_return_cf(property $game_state : int)
 			}
 
 		}
+		$cf_jp_focus = $jp_saved
+		$$jp_reset_repeat
 	}
 	// 確認ダイアログ無し
 	else	{

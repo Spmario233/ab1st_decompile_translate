@@ -21,6 +21,9 @@
 	#define		@MSBTN_STATE_SEL	$msbtn_state_sel
 
 
+	#property	$jp_prev : int
+	#property	$jp_res : int
+
 #inc_end
 
 
@@ -49,6 +52,7 @@ command $excall_ready
 
 	// システムコール準備
 	excall.alloc
+	excall.script.set_allow_joypad_mode_onoff(1)
 
 }
 
@@ -58,6 +62,7 @@ command $excall_ready
 command $excall_free
 {
 	// システムコールを解放する
+	excall.script.set_allow_joypad_mode_onoff_default
 	excall.free
 
 	// メッセージウィンドウの状態復元
@@ -128,6 +133,9 @@ command $sys_quick_save_btn
 		// マウス初期化
 		//@MouseBtnInit(@MsCheck,@MsCheckPreview,@MsState,@MsStatePreview,@MsBtnState,@MenuSel)
 		@MouseBtnInit
+		// 汉化版添加：启用确认弹窗手柄模式
+		$jp_prev = $$jp_enable_stage(0)
+		$$jp_begin(0, 1)
 		while (1)	{
 
 			@MSCHK_PREV = @MSCHK
@@ -149,6 +157,20 @@ command $sys_quick_save_btn
 			@if_(@Off, @Off, 0, @ObjSysTMenu00, _ObjSysQDataBtn01)
 			@if_(@Off, @Off, 1, @ObjSysTMenu00, _ObjSysQDataBtn02)
 			@if_(@Off, @Off, 2, @ObjSysTMenu00, _ObjSysQDataChk00)
+
+			// 汉化版添加：手柄方向键/摇杆导航
+			$$jp_clear
+			$$jp_add(0, 720, 340)
+			$$jp_add(1, 915, 340)
+			$$jp_add(2, 1130, 355)
+			$jp_res = $$jp_step
+			if ($jp_res >= 0)	{
+				@MSCHK = $jp_res
+				if ($$jp_guard_active == 1)	{
+					@MS_STATE_CONF = @MSBTN_INIT
+					input.clear
+				}
+			}
 
 			// マウスボタン入力判定
 			if (input.decide.is_down == @Off)	{
@@ -180,7 +202,7 @@ command $sys_quick_save_btn
 				}
 			}
 			if (input.cancel.on_down_up == @On)	{
-//				input.clear
+				input.clear
 				L[0] = @Off
 				$break_switch = @On
 				break
@@ -238,6 +260,7 @@ command $sys_quick_save_btn
 			disp
 
 		}
+		$$jp_restore_stage(0, $jp_prev)
 	}
 	else	{
 		// セーブＯＫ決定音
@@ -439,6 +462,9 @@ command $sys_quick_load_btn
 		// マウス初期化
 		//@MouseBtnInit(@MsCheck,@MsCheckPreview,@MsState,@MsStatePreview,@MsBtnState,@MenuSel)
 		@MouseBtnInit
+		// 汉化版添加：启用确认弹窗手柄模式
+		$jp_prev = $$jp_enable_stage(0)
+		$$jp_begin(0, 1)
 		while (1)	{
 
 			@MSCHK_PREV = @MSCHK
@@ -460,6 +486,20 @@ command $sys_quick_load_btn
 			@if_(@Off, @Off, 0, @ObjSysTMenu00, _ObjSysQDataBtn01)
 			@if_(@Off, @Off, 1, @ObjSysTMenu00, _ObjSysQDataBtn02)
 			@if_(@Off, @Off, 2, @ObjSysTMenu00, _ObjSysQDataChk00)
+
+			// 汉化版添加：手柄方向键/摇杆导航
+			$$jp_clear
+			$$jp_add(0, 720, 340)
+			$$jp_add(1, 915, 340)
+			$$jp_add(2, 1130, 355)
+			$jp_res = $$jp_step
+			if ($jp_res >= 0)	{
+				@MSCHK = $jp_res
+				if ($$jp_guard_active == 1)	{
+					@MS_STATE_CONF = @MSBTN_INIT
+					input.clear
+				}
+			}
 
 			// マウスボタン入力判定
 			if (input.decide.is_down == @Off)	{
@@ -491,7 +531,7 @@ command $sys_quick_load_btn
 				}
 			}
 			if (input.cancel.on_down_up == @On)	{
-//				input.clear
+				input.clear
 				@MSCHK = @Off
 				$break_switch = @On
 				break
@@ -549,6 +589,7 @@ command $sys_quick_load_btn
 				}
 			}
 		}
+		$$jp_restore_stage(0, $jp_prev)
 	}
 
 	// メニュー表示速度
@@ -646,6 +687,9 @@ command $sys_undo_btn
 		// マウス初期化
 		//@MouseBtnInit(@MsCheck,@MsCheckPreview,@MsState,@MsStatePreview,@MsBtnState,@MenuSel)
 		@MouseBtnInit
+		// 汉化版添加：启用确认弹窗手柄模式
+		$jp_prev = $$jp_enable_stage(0)
+		$$jp_begin(1, 1)
 		while (1)	{
 
 			@MSCHK_PREV = @MSCHK
@@ -667,6 +711,20 @@ command $sys_undo_btn
 			@if_(@Off, @Off, 0, @ObjSysTMenu00, _ObjSysQDataBtn01)
 			@if_(@Off, @Off, 1, @ObjSysTMenu00, _ObjSysQDataBtn02)
 			@if_(@Off, @Off, 2, @ObjSysTMenu00, _ObjSysQDataChk00)
+
+			// 汉化版添加：手柄方向键/摇杆导航
+			$$jp_clear
+			$$jp_add(0, 720, 340)
+			$$jp_add(1, 915, 340)
+			$$jp_add(2, 1130, 355)
+			$jp_res = $$jp_step
+			if ($jp_res >= 0)	{
+				@MSCHK = $jp_res
+				if ($$jp_guard_active == 1)	{
+					@MS_STATE_CONF = @MSBTN_INIT
+					input.clear
+				}
+			}
 
 			// マウスボタン入力判定
 			if (input.decide.is_down == @Off)	{
@@ -698,7 +756,7 @@ command $sys_undo_btn
 				}
 			}
 			if (input.cancel.on_down_up == @On)	{
-//				input.clear
+				input.clear
 				L[0] = @Off
 				$break_switch = @On
 				break
@@ -756,6 +814,7 @@ command $sys_undo_btn
 				}
 			}
 		}
+		$$jp_restore_stage(0, $jp_prev)
 	}
 
 	// メニュー表示速度
@@ -1192,6 +1251,9 @@ command $sys_returnmenu_btn
 		// マウス初期化
 		//@MouseBtnInit(@MsCheck,@MsCheckPreview,@MsState,@MsStatePreview,@MsBtnState,@MenuSel)
 		@MouseBtnInit
+		// 汉化版添加：启用确认弹窗手柄模式
+		$jp_prev = $$jp_enable_stage(0)
+		$$jp_begin(1, 1)
 		while (1)	{
 
 			@MSCHK_PREV = @MSCHK
@@ -1213,6 +1275,20 @@ command $sys_returnmenu_btn
 			@if_(@Off, @Off, 0, @ObjSysTMenu00, _ObjSysQDataBtn01)
 			@if_(@Off, @Off, 1, @ObjSysTMenu00, _ObjSysQDataBtn02)
 			@if_(@Off, @Off, 2, @ObjSysTMenu00, _ObjSysQDataChk00)
+
+			// 汉化版添加：手柄方向键/摇杆导航
+			$$jp_clear
+			$$jp_add(0, 720, 340)
+			$$jp_add(1, 915, 340)
+			$$jp_add(2, 1130, 355)
+			$jp_res = $$jp_step
+			if ($jp_res >= 0)	{
+				@MSCHK = $jp_res
+				if ($$jp_guard_active == 1)	{
+					@MS_STATE_CONF = @MSBTN_INIT
+					input.clear
+				}
+			}
 
 			// マウスボタン入力判定
 			if (input.decide.is_down == @Off)	{
@@ -1244,7 +1320,7 @@ command $sys_returnmenu_btn
 				}
 			}
 			if (input.cancel.on_down_up == @On)	{
-//				input.clear
+				input.clear
 				L[0] = @Off
 				$break_switch = @On
 				break
@@ -1302,6 +1378,7 @@ command $sys_returnmenu_btn
 				}
 			}
 		}
+		$$jp_restore_stage(0, $jp_prev)
 	}
 
 	// メニュー表示速度
@@ -1403,6 +1480,9 @@ command $sys_gameend_btn
 		// マウス初期化
 		//@MouseBtnInit(@MsCheck,@MsCheckPreview,@MsState,@MsStatePreview,@MsBtnState,@MenuSel)
 		@MouseBtnInit
+		// 汉化版添加：启用确认弹窗手柄模式
+		$jp_prev = $$jp_enable_stage(0)
+		$$jp_begin(1, 1)
 		while (1)	{
 
 			@MSCHK_PREV = @MSCHK
@@ -1424,6 +1504,20 @@ command $sys_gameend_btn
 			@if_(@Off, @Off, 0, @ObjSysTMenu00, _ObjSysQDataBtn01)
 			@if_(@Off, @Off, 1, @ObjSysTMenu00, _ObjSysQDataBtn02)
 			@if_(@Off, @Off, 2, @ObjSysTMenu00, _ObjSysQDataChk00)
+
+			// 汉化版添加：手柄方向键/摇杆导航
+			$$jp_clear
+			$$jp_add(0, 720, 340)
+			$$jp_add(1, 915, 340)
+			$$jp_add(2, 1130, 355)
+			$jp_res = $$jp_step
+			if ($jp_res >= 0)	{
+				@MSCHK = $jp_res
+				if ($$jp_guard_active == 1)	{
+					@MS_STATE_CONF = @MSBTN_INIT
+					input.clear
+				}
+			}
 
 			// マウスボタン入力判定
 			if (input.decide.is_down == @Off)	{
@@ -1455,7 +1549,7 @@ command $sys_gameend_btn
 				}
 			}
 			if (input.cancel.on_down_up == @On)	{
-//				input.clear
+				input.clear
 				L[0] = @Off
 				$break_switch = @On
 				break
@@ -1513,6 +1607,7 @@ command $sys_gameend_btn
 				}
 			}
 		}
+		$$jp_restore_stage(0, $jp_prev)
 	}
 
 	// メニュー表示速度
@@ -1625,6 +1720,9 @@ command $msgbk_btn_load
 		// マウス初期化
 		//@MouseBtnInit(@MsCheck,@MsCheckPreview,@MsState,@MsStatePreview,@MsBtnState,@MenuSel)
 		@MouseBtnInit
+		// 汉化版添加：启用确认弹窗手柄模式
+		$jp_prev = $$jp_enable_stage(1)
+		$$jp_begin(0, 1)
 		while (1)	{
 
 			@MSCHK_PREV = @MSCHK
@@ -1646,6 +1744,20 @@ command $msgbk_btn_load
 			@exif_(@Off, @Off, 0, @ObjSysTMenu00, _ObjSysQDataBtn01)
 			@exif_(@Off, @Off, 1, @ObjSysTMenu00, _ObjSysQDataBtn02)
 			@exif_(@Off, @Off, 2, @ObjSysTMenu00, _ObjSysQDataChk00)
+
+			// 汉化版添加：手柄方向键/摇杆导航
+			$$jp_clear
+			$$jp_add(0, 720, 340)
+			$$jp_add(1, 915, 340)
+			$$jp_add(2, 1130, 355)
+			$jp_res = $$jp_step
+			if ($jp_res >= 0)	{
+				@MSCHK = $jp_res
+				if ($$jp_guard_active == 1)	{
+					@MS_STATE_CONF = @MSBTN_INIT
+					input.clear
+				}
+			}
 
 			// マウスボタン入力判定
 			if (input.decide.is_down == @Off)	{
@@ -1677,7 +1789,7 @@ command $msgbk_btn_load
 				}
 			}
 			if (input.cancel.on_down_up == @On)	{
-//				input.clear
+				input.clear
 				L[0] = @Off
 				$break_switch = @On
 				break
@@ -1735,6 +1847,7 @@ command $msgbk_btn_load
 				}
 			}
 		}
+		$$jp_restore_stage(1, $jp_prev)
 	}
 
 	if (@CdStateReady == @On ) {@CdState[+3] = @Off}

@@ -265,6 +265,16 @@
 	// その他
 	// ================================
 	#property	$split_result	: strlist
+
+	// 汉化版添加：Extra 鉴赏模式手柄分区导航状态
+	#property	$ex_jp_zone : int			// 0=顶部标签, 1=内容区, 2=底部播放器/返回标题
+	#property	$ex_jp_tab : int			// 0..2
+	#property	$ex_jp_cg_idx : int			// 0..cg_cnt-1
+	#property	$ex_jp_ms_side : int		// 0=左侧批量按钮, 1=曲目列表
+	#property	$ex_jp_ms_mmb : int			// 0..2
+	#property	$ex_jp_ms_idx : int			// 0..ml_cnt-1
+	#property	$ex_jp_bot : int			// 0..6=播放器按钮, 7=Vol+, 8=Vol-, 9=返回标题
+	#property	$ex_jp_was_active : int
 	
 	
 	
@@ -298,6 +308,9 @@ command $proc_extra_mode_main() {
 	
 	// メインループ
 	while($main_loop) {
+		
+		// 汉化版添加：Extra 模式手柄直接导航处理
+		$proc_extra_mode_joypad()
 		
 		// フルCG表示中以外に右クリックされた場合は終了する（CGモード処理の下に入れるとフルCG表示から一気に終了するのでここで）
 		if($current_state != @STATE_FULL_CG) {
@@ -381,53 +394,7 @@ command $proc_extra_mode_cg_state_default() {
 			return
 		}
 		
-		property $idx $idx = l[0]
-		//@debug($cgdb_name_list_main[$idx])
-		
-		// CG表示モードへ
-		$current_state = @STATE_FULL_CG
-		
-		
-		// 登録名からCG番号を取得し、そのCG番号内を先頭から走査
-		
-		// CGデータベースの登録名からフルCG情報を取得
-		$get_full_cg_data_from_cgdb_name($cgdb_name_list_main[$idx])
-		
-		property $disp_full_cg_name : str
-		$disp_full_cg_name = ""
-		property $j
-		
-		// 既に見ている
-		if(Z[ $got_cgdb_zfid ] == 1) {
-			$disp_full_cg_name = $cgdb_name_list_main[$idx]
-		}
-		// まだ見ていない場合
-		else {
-			
-			// 差分CGで見た物があるかチェックする
-			l[0] = $got_cgdb_cgno
-			
-			// 全登録CGから同じCG番号の物を探す
-			for($j = 0, $j < $cgdb_name_list_all.get_size, $j += 1) {
-				// 同じCG番号の場合
-				if(l[0] == $get_db_num($j, @CGDB_COLUMN_CGNO)) {
-					// 既に見ている場合
-					if(Z[ $get_db_num($j, @CGDB_COLUMN_ZFID) ] == 1) {
-						$disp_full_cg_name = $cgdb_name_list_all[$j]
-						break
-					}
-				}
-			}
-		}
-		
-		
-		
-		//$create_full_cg($cgdb_name_list_main[$idx])
-		// フルCGモード
-		$create_full_cg($disp_full_cg_name)
-		
-		// 予約型の方がいい？別に入り方が複数あるわけではないのでいらんかも
-		$end_objbtngroup()
+		$open_full_cg_by_index(l[0])
 	}
 	
 	
@@ -590,6 +557,53 @@ command $proc_extra_mode_cg_state_full_cg() {
 	// ハーモニクス
 	elseif($type == @CGDB_NARG_TYPE_HARMO) {
 		$y_scroll = 1
+	}
+	
+	// 汉化版添加：全屏 CG 手柄控制（A/RB 下一张差分，LB 上一张差分，B 退出，方向键/摇杆平移）
+	if($$jp_is_active == 1) {
+		if($$jp_key_down(4) == 1 || $$jp_rb == 1) {
+			k[0] = $check_next_diff_full_cg($current_full_cg_cgdb_name)
+			if(k[0] == "") {
+				$exit_state_full_cg()
+				$$jp_reset_repeat
+				return
+			}
+			else {
+				$create_full_cg(k[0])
+			}
+		}
+		elseif($$jp_lb == 1) {
+			k[0] = $check_prev_diff_full_cg($current_full_cg_cgdb_name)
+			if(k[0] == "") {
+				$exit_state_full_cg()
+				$$jp_reset_repeat
+				return
+			}
+			else {
+				$create_full_cg(k[0])
+			}
+		}
+		elseif($$jp_key_down(5) == 1) {
+			$exit_state_full_cg()
+			$$jp_reset_repeat
+			return
+		}
+		if($y_scroll == 1) {
+			if($$jp_key_held(0) == 1 || $$jp_key_held(16) == 1 || $$jp_key_held(20) == 1) {
+				front.object[@OBJ_FOR_FULL_CG].y += 10
+			}
+			elseif($$jp_key_held(1) == 1 || $$jp_key_held(17) == 1 || $$jp_key_held(21) == 1) {
+				front.object[@OBJ_FOR_FULL_CG].y -= 10
+			}
+		}
+		if($x_scroll == 1) {
+			if($$jp_key_held(2) == 1 || $$jp_key_held(18) == 1 || $$jp_key_held(22) == 1) {
+				front.object[@OBJ_FOR_FULL_CG].x += 10
+			}
+			elseif($$jp_key_held(3) == 1 || $$jp_key_held(19) == 1 || $$jp_key_held(23) == 1) {
+				front.object[@OBJ_FOR_FULL_CG].x -= 10
+			}
+		}
 	}
 	
 	// 縦スクロール
@@ -1019,6 +1033,17 @@ command $initialize_extra_mode() {
 	// フレームアクションの登録
 	frame_action_ch[14].start_real(-1, "$frame_action_manage_patno")
 	
+	// 汉化版添加：启用 Extra 模式手柄导航
+	script.set_allow_joypad_mode_onoff(1)
+	$ex_jp_zone = 1
+	$ex_jp_tab = $current_mode
+	$ex_jp_cg_idx = 0
+	$ex_jp_ms_side = 1
+	$ex_jp_ms_mmb = 0
+	$ex_jp_ms_idx = 0
+	$ex_jp_bot = 3
+	$ex_jp_was_active = 0
+	$$jp_begin(0, 1)
 }
 
 // ユーザフラグの初期化
@@ -2268,7 +2293,7 @@ command $finalize_extra_mode() {
 	// syscom系とかの処理
 	script.set_msg_back_enable		// メッセージバックオン
 	syscom.set_syscom_menu_enable	// システムコマンドの禁止を解除する
-	
+	script.set_allow_joypad_mode_onoff_default
 	
 }
 
@@ -3939,3 +3964,432 @@ command $update_volume_clip_right_from_music_player_volume() {
 	front.object[@OBJ_MUSIC_PLAYER_ROOT].child[@OBJC_PVR].child[1].set_src_clip(1, 0, 0, l[0], 40)
 }
 
+
+
+// ============================================================
+// 汉化版添加：Extra 鉴赏模式手柄直接导航命令
+// ============================================================
+
+// 按索引打开全屏 CG（若未解锁则忽略）
+command $open_full_cg_by_index(property $idx : int) {
+	property $j : int
+	property $disp_full_cg_name : str
+	property $is_reg : int
+
+	if($idx < 0 || $idx >= $cgdb_name_list_main.get_size) {
+		return
+	}
+
+	$disp_full_cg_name = ""
+	$is_reg = 0
+	$get_full_cg_data_from_cgdb_name($cgdb_name_list_main[$idx])
+
+	if(Z[ $got_cgdb_zfid ] == 1) {
+		$disp_full_cg_name = $cgdb_name_list_main[$idx]
+		$is_reg = 1
+	}
+	else {
+		l[0] = $got_cgdb_cgno
+		for($j = 0, $j < $cgdb_name_list_all.get_size, $j += 1) {
+			if(l[0] == $get_db_num($j, @CGDB_COLUMN_CGNO)) {
+				if(Z[ $get_db_num($j, @CGDB_COLUMN_ZFID) ] == 1) {
+					$disp_full_cg_name = $cgdb_name_list_all[$j]
+					$is_reg = 1
+					break
+				}
+			}
+		}
+	}
+
+	if($is_reg == 0) {
+		return
+	}
+
+	$current_state = @STATE_FULL_CG
+	$create_full_cg($disp_full_cg_name)
+	$end_objbtngroup()
+	$$jp_reset_repeat
+}
+
+// 清除 Extra 界面所有手柄高亮
+command $clear_extra_joypad_highlights() {
+	property $i : int
+	front.object[@OBJ_TAB_BUTTONS].child[@OBJC_CGB].bright = 0
+	front.object[@OBJ_TAB_BUTTONS].child[@OBJC_MSB].bright = 0
+	front.object[@OBJ_TAB_BUTTONS].child[@OBJC_ACB].bright = 0
+	front.object[@OBJ_TITLE_BUTTON].bright = 0
+
+	for($i = 0, $i < front.object[@OBJ_CGM_ROOT].child[@OBJC_CLR].child.get_size, $i += 1) {
+		front.object[@OBJ_CGM_ROOT].child[@OBJC_CLR].child[$i].bright = 0
+	}
+	for($i = 0, $i < front.object[@OBJ_MSM_ROOT].child[@OBJC_MTR].child.get_size, $i += 1) {
+		front.object[@OBJ_MSM_ROOT].child[@OBJC_MTR].child[$i].bright = 0
+	}
+	for($i = 0, $i < front.object[@OBJ_MSM_ROOT].child[@OBJC_MMR].child.get_size, $i += 1) {
+		front.object[@OBJ_MSM_ROOT].child[@OBJC_MMR].child[$i].bright = 0
+	}
+	for($i = 0, $i < front.object[@OBJ_MUSIC_PLAYER_ROOT].child[@OBJC_PBR].child.get_size, $i += 1) {
+		front.object[@OBJ_MUSIC_PLAYER_ROOT].child[@OBJC_PBR].child[$i].bright = 0
+	}
+	front.object[@OBJ_MUSIC_PLAYER_ROOT].child[@OBJC_PVR].child[2].bright = 0
+	front.object[@OBJ_MUSIC_PLAYER_ROOT].child[@OBJC_PVR].child[3].bright = 0
+}
+
+// 每帧手柄导航更新
+command $proc_extra_mode_joypad() {
+	property $i : int
+	property $cg_cnt : int
+	property $ms_cnt : int
+	property $row : int
+	property $col : int
+	property $rows : int
+	property $next_idx : int
+	property $item_y : int
+	property $clr_y : int
+	property $clip_r : int
+	property $next_mode : int
+	property $patno : int
+	property $changed : int
+
+	$$jp_update_repeat
+
+	if($$jp_is_active == 0) {
+		if($ex_jp_was_active == 1) {
+			$clear_extra_joypad_highlights()
+			$ex_jp_was_active = 0
+		}
+		return
+	}
+
+	$ex_jp_was_active = 1
+
+	// 全屏 CG 浏览时由 $proc_extra_mode_cg_state_full_cg 处理
+	if($current_state == @STATE_FULL_CG) {
+		$clear_extra_joypad_highlights()
+		return
+	}
+
+	// B 键退出 Extra
+	if($$jp_key_down(5) == 1) {
+		$exit_extra_mode()
+		return
+	}
+
+	// LB / RB 切换顶部模式标签
+	if($$jp_lb == 1) {
+		$next_mode = $current_mode - 1
+		if($next_mode < 0) { $next_mode = 2 }
+		$change_extra_mode($next_mode)
+		$ex_jp_tab = $next_mode
+		$clear_extra_joypad_highlights()
+		return
+	}
+	elseif($$jp_rb == 1) {
+		$next_mode = $current_mode + 1
+		if($next_mode > 2) { $next_mode = 0 }
+		$change_extra_mode($next_mode)
+		$ex_jp_tab = $next_mode
+		$clear_extra_joypad_highlights()
+		return
+	}
+
+	$cg_cnt = $cgdb_name_list_main.get_size
+	$ms_cnt = $ml_reg_name.get_size
+
+	// 分区 0：顶部 3 个标签
+	if($ex_jp_zone == 0) {
+		if($$jp_left == 1) {
+			$ex_jp_tab -= 1
+			if($ex_jp_tab < 0) { $ex_jp_tab = 2 }
+		}
+		elseif($$jp_right == 1) {
+			$ex_jp_tab += 1
+			if($ex_jp_tab > 2) { $ex_jp_tab = 0 }
+		}
+		elseif($$jp_down == 1) {
+			$ex_jp_zone = 1
+		}
+		elseif($$jp_key_down(4) == 1) {
+			if($ex_jp_tab != $current_mode) {
+				$change_extra_mode($ex_jp_tab)
+			}
+		}
+	}
+	// 分区 1：当前模式内容区
+	elseif($ex_jp_zone == 1) {
+		if($current_mode == @MODE_CG) {
+			if($cg_cnt > 0) {
+				if($ex_jp_cg_idx >= $cg_cnt) { $ex_jp_cg_idx = $cg_cnt - 1 }
+				if($ex_jp_cg_idx < 0) { $ex_jp_cg_idx = 0 }
+				$row = $ex_jp_cg_idx / 4
+				$rows = ($cg_cnt - 1) / 4 + 1
+				if($$jp_left == 1) {
+					if($ex_jp_cg_idx > 0) { $ex_jp_cg_idx -= 1 }
+				}
+				elseif($$jp_right == 1) {
+					if($ex_jp_cg_idx < $cg_cnt - 1) { $ex_jp_cg_idx += 1 }
+				}
+				elseif($$jp_up == 1) {
+					if($row == 0) {
+						$ex_jp_zone = 0
+						$ex_jp_tab = $current_mode
+					}
+					else {
+						$ex_jp_cg_idx -= 4
+					}
+				}
+				elseif($$jp_down == 1) {
+					if($row >= $rows - 1) {
+						$ex_jp_zone = 2
+					}
+					else {
+						$next_idx = $ex_jp_cg_idx + 4
+						if($next_idx >= $cg_cnt) { $next_idx = $cg_cnt - 1 }
+						$ex_jp_cg_idx = $next_idx
+					}
+				}
+				elseif($$jp_key_down(4) == 1) {
+					$open_full_cg_by_index($ex_jp_cg_idx)
+					return
+				}
+
+				// 自动滚动 CG 网格使当前焦点行位于可见区 [85, 470]
+				$row = $ex_jp_cg_idx / 4
+				$clr_y = front.object[@OBJ_CGM_ROOT].child[@OBJC_CLR].y
+				$item_y = $clr_y + $row * 165
+				if($item_y < 85) {
+					$clr_y = 85 - $row * 165
+					if($clr_y > @CG_ROOT_Y_MAX) { $clr_y = @CG_ROOT_Y_MAX }
+					front.object[@OBJ_CGM_ROOT].child[@OBJC_CLR].y = $clr_y
+					$cg_mouse_acc_y = 0
+				}
+				elseif($item_y > 470) {
+					$clr_y = 470 - $row * 165
+					if($clr_y < @CG_ROOT_Y_MIN) { $clr_y = @CG_ROOT_Y_MIN }
+					front.object[@OBJ_CGM_ROOT].child[@OBJC_CLR].y = $clr_y
+					$cg_mouse_acc_y = 0
+				}
+			}
+		}
+		elseif($current_mode == @MODE_MS) {
+			if($ex_jp_ms_side == 0) {
+				// 左侧批量勾选按钮
+				if($$jp_up == 1) {
+					if($ex_jp_ms_mmb == 0) {
+						$ex_jp_zone = 0
+						$ex_jp_tab = $current_mode
+					}
+					else {
+						$ex_jp_ms_mmb -= 1
+					}
+				}
+				elseif($$jp_down == 1) {
+					if($ex_jp_ms_mmb >= @MMB_MAX - 1) {
+						$ex_jp_zone = 2
+					}
+					else {
+						$ex_jp_ms_mmb += 1
+					}
+				}
+				elseif($$jp_right == 1) {
+					$ex_jp_ms_side = 1
+				}
+				elseif($$jp_key_down(4) == 1) {
+					if($ex_jp_ms_mmb == @MMB_ALL_ON) {
+						for($i = 0, $i < $ml_is_playlist.get_size, $i += 1) {
+							if($ml_is_playlist[$i] == 0 && bgmtable.get_listen_by_name($ml_reg_name[$i]) == 1) {
+								$ml_is_playlist[$i] = 1
+								front.object[@OBJ_MSM_ROOT].child[@OBJC_MTR].child[$i].child[0].patno = 3
+							}
+						}
+					}
+					elseif($ex_jp_ms_mmb == @MMB_ALL_OFF) {
+						for($i = 0, $i < $ml_is_playlist.get_size, $i += 1) {
+							if($ml_is_playlist[$i] == 1 && $play_target_ml_idx != $i) {
+								$ml_is_playlist[$i] = 0
+								front.object[@OBJ_MSM_ROOT].child[@OBJC_MTR].child[$i].child[0].patno = 0
+							}
+						}
+					}
+					elseif($ex_jp_ms_mmb == @MMB_GLDM_ON) {
+						for($i = 0, $i < $ml_is_playlist.get_size, $i += 1) {
+							if($ml_is_playlist[$i] == 0 && $ml_is_gldm[$i] == @ガルデモオン && bgmtable.get_listen_by_name($ml_reg_name[$i]) == 1) {
+								$ml_is_playlist[$i] = 1
+								front.object[@OBJ_MSM_ROOT].child[@OBJC_MTR].child[$i].child[0].patno = 3
+							}
+						}
+					}
+					$create_playlist()
+				}
+			}
+			else {
+				// 右侧 2 列 × 21 行曲目表
+				if($ms_cnt > 0) {
+					if($ex_jp_ms_idx >= $ms_cnt) { $ex_jp_ms_idx = $ms_cnt - 1 }
+					if($ex_jp_ms_idx < 0) { $ex_jp_ms_idx = 0 }
+					$col = $ex_jp_ms_idx / 21
+					$row = $ex_jp_ms_idx % 21
+					if($$jp_up == 1) {
+						if($row == 0) {
+							$ex_jp_zone = 0
+							$ex_jp_tab = $current_mode
+						}
+						else {
+							$ex_jp_ms_idx -= 1
+						}
+					}
+					elseif($$jp_down == 1) {
+						if($row >= 20 || $ex_jp_ms_idx >= $ms_cnt - 1) {
+							$ex_jp_zone = 2
+						}
+						else {
+							$ex_jp_ms_idx += 1
+						}
+					}
+					elseif($$jp_left == 1) {
+						if($col == 0) {
+							$ex_jp_ms_side = 0
+						}
+						else {
+							$ex_jp_ms_idx -= 21
+						}
+					}
+					elseif($$jp_right == 1) {
+						$next_idx = $ex_jp_ms_idx + 21
+						if($next_idx < $ms_cnt) {
+							$ex_jp_ms_idx = $next_idx
+						}
+					}
+					elseif($$jp_key_down(4) == 1) {
+						// A 键播放选中曲目（仅已听过曲目）
+						if(bgmtable.get_listen_by_name($ml_reg_name[$ex_jp_ms_idx]) == 1) {
+							if($ml_is_playlist[$ex_jp_ms_idx] == 0) {
+								$ml_is_playlist[$ex_jp_ms_idx] = 1
+								$create_playlist()
+								front.object[@OBJ_MSM_ROOT].child[@OBJC_MTR].child[$ex_jp_ms_idx].child[0].patno = 3
+							}
+							$reserve_direct_change_music_ml_idx = $ex_jp_ms_idx
+						}
+					}
+					elseif($$jp_key_down(6) == 1) {
+						// X 键切换选中曲目播放列表勾选状态
+						if(bgmtable.get_listen_by_name($ml_reg_name[$ex_jp_ms_idx]) == 1) {
+							$changed = 0
+							if($ml_is_playlist[$ex_jp_ms_idx] == 0) {
+								$patno = 3
+								$ml_is_playlist[$ex_jp_ms_idx] = 1
+								$changed = 1
+							}
+							elseif($play_target_ml_idx != $ex_jp_ms_idx) {
+								$patno = 0
+								$ml_is_playlist[$ex_jp_ms_idx] = 0
+								$changed = 1
+							}
+							if($changed == 1) {
+								$create_playlist()
+								front.object[@OBJ_MSM_ROOT].child[@OBJC_MTR].child[$ex_jp_ms_idx].child[0].patno = $patno
+							}
+						}
+					}
+				}
+			}
+		}
+		elseif($current_mode == @MODE_AC) {
+			// 成就模式：方向键/左摇杆平滑滚动列表
+			if($$jp_key_held(0) == 1 || $$jp_key_held(16) == 1) {
+				if(front.object[@OBJ_ACM_ROOT].child[@OBJC_ALR].y >= @AC_ROOT_Y_MAX && $$jp_up == 1) {
+					$ex_jp_zone = 0
+					$ex_jp_tab = $current_mode
+				}
+				else {
+					front.object[@OBJ_ACM_ROOT].child[@OBJC_ALR].y += 14
+					$ac_mouse_acc_y = 0
+				}
+			}
+			elseif($$jp_key_held(1) == 1 || $$jp_key_held(17) == 1) {
+				if(front.object[@OBJ_ACM_ROOT].child[@OBJC_ALR].y <= @AC_ROOT_Y_MIN && $$jp_down == 1) {
+					$ex_jp_zone = 2
+				}
+				else {
+					front.object[@OBJ_ACM_ROOT].child[@OBJC_ALR].y -= 14
+					$ac_mouse_acc_y = 0
+				}
+			}
+		}
+	}
+	// 分区 2：底部音乐播放器 + 返回标题按钮
+	elseif($ex_jp_zone == 2) {
+		if($$jp_left == 1) {
+			$ex_jp_bot -= 1
+			if($ex_jp_bot < 0) { $ex_jp_bot = 9 }
+		}
+		elseif($$jp_right == 1) {
+			$ex_jp_bot += 1
+			if($ex_jp_bot > 9) { $ex_jp_bot = 0 }
+		}
+		elseif($$jp_up == 1) {
+			$ex_jp_zone = 1
+		}
+		elseif($$jp_key_down(4) == 1) {
+			switch($ex_jp_bot) {
+				case(@MPB_PREV)    $reserve_prev_music = 1
+				case(@MPB_STOP)    $stop_music_player() $current_samples = 0
+				case(@MPB_PAUSE)   $pause_music_player()
+				case(@MPB_PLAY)    $play_music_player(0)
+				case(@MPB_NEXT)    $reserve_next_music = 1
+				case(@MPB_REPEAT)  $is_repeat_on = ($is_repeat_on + 1) % 2
+				case(@MPB_SHUFFLE) $is_shuffle_on = ($is_shuffle_on + 1) % 2 $create_playlist()
+				case(7)
+					$clip_r = front.object[@OBJ_MUSIC_PLAYER_ROOT].child[@OBJC_PVR].child[1].src_clip_right + 4
+					if($clip_r > 64) { $clip_r = 64 }
+					front.object[@OBJ_MUSIC_PLAYER_ROOT].child[@OBJC_PVR].child[1].set_src_clip(1, 0, 0, $clip_r, 40)
+					$player_bgm_volume = math.linear($clip_r, 0, 0, 64, 255)
+					syscom.set_bgm_volume($player_bgm_volume)
+				case(8)
+					$clip_r = front.object[@OBJ_MUSIC_PLAYER_ROOT].child[@OBJC_PVR].child[1].src_clip_right - 4
+					if($clip_r < 0) { $clip_r = 0 }
+					front.object[@OBJ_MUSIC_PLAYER_ROOT].child[@OBJC_PVR].child[1].set_src_clip(1, 0, 0, $clip_r, 40)
+					$player_bgm_volume = math.linear($clip_r, 0, 0, 64, 255)
+					syscom.set_bgm_volume($player_bgm_volume)
+				case(9)
+					$exit_extra_mode()
+					return
+			}
+		}
+	}
+
+	// 更新手柄焦点亮度高亮
+	$clear_extra_joypad_highlights()
+	if($ex_jp_zone == 0) {
+		if($ex_jp_tab == 0)     { front.object[@OBJ_TAB_BUTTONS].child[@OBJC_CGB].bright = 90 }
+		elseif($ex_jp_tab == 1) { front.object[@OBJ_TAB_BUTTONS].child[@OBJC_MSB].bright = 90 }
+		elseif($ex_jp_tab == 2) { front.object[@OBJ_TAB_BUTTONS].child[@OBJC_ACB].bright = 90 }
+	}
+	elseif($ex_jp_zone == 1) {
+		if($current_mode == @MODE_CG && $ex_jp_cg_idx >= 0 && $ex_jp_cg_idx < front.object[@OBJ_CGM_ROOT].child[@OBJC_CLR].child.get_size) {
+			front.object[@OBJ_CGM_ROOT].child[@OBJC_CLR].child[$ex_jp_cg_idx].bright = 70
+		}
+		elseif($current_mode == @MODE_MS) {
+			if($ex_jp_ms_side == 0 && $ex_jp_ms_mmb >= 0 && $ex_jp_ms_mmb < front.object[@OBJ_MSM_ROOT].child[@OBJC_MMR].child.get_size) {
+				front.object[@OBJ_MSM_ROOT].child[@OBJC_MMR].child[$ex_jp_ms_mmb].bright = 90
+			}
+			elseif($ex_jp_ms_side == 1 && $ex_jp_ms_idx >= 0 && $ex_jp_ms_idx < front.object[@OBJ_MSM_ROOT].child[@OBJC_MTR].child.get_size) {
+				front.object[@OBJ_MSM_ROOT].child[@OBJC_MTR].child[$ex_jp_ms_idx].bright = 80
+			}
+		}
+	}
+	elseif($ex_jp_zone == 2) {
+		if($ex_jp_bot >= 0 && $ex_jp_bot < @MPB_MAX) {
+			front.object[@OBJ_MUSIC_PLAYER_ROOT].child[@OBJC_PBR].child[$ex_jp_bot].bright = 90
+		}
+		elseif($ex_jp_bot == 7) {
+			front.object[@OBJ_MUSIC_PLAYER_ROOT].child[@OBJC_PVR].child[2].bright = 90
+		}
+		elseif($ex_jp_bot == 8) {
+			front.object[@OBJ_MUSIC_PLAYER_ROOT].child[@OBJC_PVR].child[3].bright = 90
+		}
+		elseif($ex_jp_bot == 9) {
+			front.object[@OBJ_TITLE_BUTTON].bright = 90
+		}
+	}
+}

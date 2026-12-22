@@ -16,6 +16,8 @@
 
 	#property	$mt_silhouette : int
 
+	#property	$jp_prev : int
+	#property	$jp_res : int
 #inc_end
 
 
@@ -81,6 +83,8 @@ $wipe(3)
 
 	// マウス初期化
 	//@MouseBtnInit(@MsCheck,@MsCheckPreview,@MsState,@MsStatePreview,@MsBtnState,@MenuSel)
+	$jp_prev = $$jp_enable_stage(0)
+	$$jp_begin(0, 1)
 	@MouseBtnInit
 	while (1)	{ // 0
 
@@ -111,6 +115,32 @@ $wipe(3)
 		@if_pixel_(@Off, @Off, 12, @ObjMapMenu00, _ObjMapSelBtn13b, 1, 0, 0)		// ガルデモ（軽音楽部）
 		@if_pixel_(@Off, @Off, 13, @ObjMapMenu00, _ObjMapSelBtn14b, 1, 0, 0)		// ガルデモ（軽音楽部）
 		@if_pixel_(@Off, @Off, 14, @ObjMapMenu00, _ObjMapSelBtn15b, 1, 0, 0)		// 松下スリム
+
+		// 汉化版添加：手柄方向键/左摇杆直接选择地图地点图标
+		$$jp_clear
+		if (@ゆりマップ == @On)       { $$jp_add( 0, @ゆりマップＸ,       @ゆりマップＹ) }
+		if (@かなでマップ == @On)     { $$jp_add( 1, @かなでマップＸ,     @かなでマップＹ) }
+		if (@岩沢マップ == @On)       { $$jp_add( 2, @岩沢マップＸ,       @岩沢マップＹ) }
+		if (@ユイマップ == @On)       { $$jp_add( 3, @ユイマップＸ,       @ユイマップＹ) }
+		if (@松下マップ == @On)       { $$jp_add( 4, @松下マップＸ,       @松下マップＹ) }
+		if (@日向マップ == @On)       { $$jp_add( 5, @日向マップＸ,       @日向マップＹ) }
+		if (@ひさ子マップ == @On)     { $$jp_add( 6, @ひさ子マップＸ,     @ひさ子マップＹ) }
+		if (@野田マップ == @On)       { $$jp_add( 7, @野田マップＸ,       @野田マップＹ) }
+		if (@ＴＫマップ == @On)       { $$jp_add( 8, @ＴＫマップＸ,       @ＴＫマップＹ) }
+		if (@図書館マップ == @On)     { $$jp_add( 9, @図書館マップＸ,     @図書館マップＹ) }
+		if (@大食堂マップ == @On)     { $$jp_add(10, @大食堂マップＸ,     @大食堂マップＹ) }
+		if (@保健室マップ == @On)     { $$jp_add(11, @保健室マップＸ,     @保健室マップＹ) }
+		if (@ガルデモマップ == @On)   { $$jp_add(12, @ガルデモマップＸ,   @ガルデモマップＹ) }
+		if (@大山マップ == @On)       { $$jp_add(13, @大山マップＸ,       @大山マップＹ) }
+		if (@松下スリムマップ == @On) { $$jp_add(14, @松下スリムマップＸ, @松下スリムマップＹ) }
+		$jp_res = $$jp_step
+		if ($jp_res >= 0)	{
+			@MSCHK = $jp_res
+			if ($$jp_guard_active == 1)	{
+				@MS_STATE = @MSBTN_INIT
+				input.clear
+			}
+		}
 
 		// マウスボタン入力判定
 		$MsBtnInputDecide
@@ -403,6 +433,9 @@ $wipe(3)
 			break
 		}
 	}
+
+	// 汉化版添加：离开地图选择界面时恢复手柄模式设置
+	$$jp_restore_stage(0, $jp_prev)
 
 selpoint
 
