@@ -32,6 +32,9 @@ public:
 
     // Frames (per-channel samples) the device has played since the last clear.
     int64_t playedFrames() const;
+    // Returns playedFrames and the QPC timestamp captured when GetCurrentPosition
+    // last observed the cursor advance.
+    int64_t playedFramesWithQpc(int64_t* qpcOut) const;
     size_t  bufferedBytes() const;
     bool    isDrained() const;
 
@@ -65,6 +68,10 @@ private:
     std::atomic<int64_t> m_writtenBytes{ 0 };   // total bytes written into DS ring since clear
     std::atomic<int64_t> m_playedBytes{ 0 };    // monotonic bytes consumed by DS since clear
     std::atomic<int64_t> m_playedFrames{ 0 };   // monotonic frames consumed since clear
+
+    mutable std::mutex      m_posMtx;           // guards m_posFrames / m_posQpc snapshot
+    int64_t                 m_posFrames = 0;
+    int64_t                 m_posQpc = 0;
 
     mutable std::mutex      m_mtx;
     std::condition_variable m_cv;

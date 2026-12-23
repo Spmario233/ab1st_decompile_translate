@@ -313,7 +313,7 @@ bool SmfVideoOut::createD3D() {
     pp.BackBufferHeight       = (UINT)h;
     pp.BackBufferCount        = 1;
     pp.EnableAutoDepthStencil = FALSE;
-    pp.PresentationInterval   = D3DPRESENT_INTERVAL_IMMEDIATE;
+    pp.PresentationInterval   = D3DPRESENT_INTERVAL_ONE;
     pp.MultiSampleType        = D3DMULTISAMPLE_NONE;
     pp.Flags                  = 0;
 

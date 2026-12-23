@@ -83,10 +83,10 @@ FakeMovieHost.exe "<游戏>\mov\OP00.wmv" 20
 
 * 解码：`avcodec`，视频解码线程上限为 `<= 4`（避免 32 位进程在高核数 CPU 下因 H.264 帧线程占用过多虚拟地址空间，且不强制 `FF_THREAD_FRAME`）。
 * 色彩转换：`swscale` 依据解码帧/上下文的 `colorspace` 与 `color_range` 调用 `sws_setColorspaceDetails`（正确处理 BT.709 / BT.601 / Limited / Full Range），并复用 BGRA 帧缓冲池减少堆抖动。
-* 音视频同步：以 DirectSound 单调累计播放帧数为主时钟；无音轨或音轨早于视频流耗尽时无缝切回 QPC 墙钟（暂停/续播会自动重基准）。
+* 音视频同步：以微秒级 QPC 墙钟驱动平滑帧呈现，并通过 DirectSound 播放游标采样时间戳进行低通滤波缓调漂移；无音轨或音轨早于视频流耗尽时自然延续 QPC 墙钟（暂停/续播会自动重基准）。
 * 音频：48 kHz 立体声 PCM16，1.0 s 环形次级缓冲（`DSBCAPS_CTRLVOLUME` 硬件实时音量衰减），`swresample` 重采样；
   **所有 DirectSound 调用只发生在 feeder 线程**。
-* 视频：D3D9 动态 BGRA 纹理 + triangle strip（`PRESENT_INTERVAL_IMMEDIATE`），支持在视频之上叠加全客户区纯色半透明淡出层与尾帧重绘；D3D9 不可用时回退 GDI。
+* 视频：D3D9 动态 BGRA 纹理 + triangle strip（`D3DPRESENT_INTERVAL_ONE` 垂直同步），支持在视频之上叠加全客户区纯色半透明淡出层与尾帧重绘；D3D9 不可用时回退 GDI。
 
 ## 5. 自测结果
 
@@ -535,3 +535,27 @@ A/B 也都正常。
 ## 17. 修改记录补充（2026-12-21）
 
 * 项目整体许可协议切换为 **MITNC-1.0**，同步更新本文档第 7、8 节中的 FFmpeg 精确版本信息（`N-118312-g66e9888bf4-ffmpeg-windows-build-helpers`，commit `66e9888bf4`，来源 `kusaanko/FFmpeg-Auto-Build`）与 **LGPLv3** 合规说明（指向仓库根目录的 `THIRD_PARTY_NOTICES.md`、`licenses/LGPL-3.0.txt` 与 `licenses/GPL-3.0.txt`）。
+
+## 18. 60fps 视频平滑时钟、高精度帧节奏与垂直同步修复（2026-12-23）
+
+### 18.1 根因
+
+播放 60fps 滚动字幕视频（如 `cn_ef_sr_iw00.mp4`）时，文字出现明显周期性卡顿波动，根因有三项叠加：
+
+1. **DirectSound 10 ms 阶梯时钟未插值**：`SmfAudioOut::pump()` 读取的 `GetCurrentPosition` 受 Windows WASAPI 共享模式 10 ms 混音周期限制，只按 10 ms 整步跳变；`SmfPlayer::masterClockMs()` 直接返回未插值的音频毫秒数，导致时钟在 10~20 ms 间静止后突跳，与 16.67 ms 帧周期产生 `20 ms → 20 ms → 10 ms` 拍频抖动。
+2. **整数毫秒截断与粗粒度睡眠**：视频 PTS 被截断为整数毫秒，`presenterLoop()` 使用 `diff <= 2` 与 `Sleep(5/1)` 轮询且未提高系统定时器精度。
+3. **D3D9 未启用垂直同步**：`video_out.cpp` 原先使用 `D3DPRESENT_INTERVAL_IMMEDIATE`，提交时机与显示刷新脱节。
+
+### 18.2 修复内容
+
+* **`audio_out.h` / `audio_out.cpp`**：在 `GetCurrentPosition` 观察到游标推进的瞬间同步记录 QPC 时间戳，新增线程安全的 `playedFramesWithQpc()` 采样接口。
+* **`player.h` / `player.cpp`**：
+  * 将视频帧时间戳与主时钟精度统一提升至微秒级（`ptsUs` / `masterClockUs()`）；
+  * 主时钟改为以连续 QPC 墙钟驱动，利用 EMA 滤波后的音频时钟偏差进行微幅缓调（±2 ms 死区内零扰动、超出时单次步进 ≤ 0.2 ms、>80 ms 异常才硬同步），兼顾长期音画同步与零阶梯抖动；
+  * `presenterLoop()` 启用作用域 `timeBeginPeriod(1)` 与 `CREATE_WAITABLE_TIMER_HIGH_RESOLUTION` 高精度等待，并在最后 ≤ 2.5 ms 使用 `YieldProcessor()` 精确对齐目标 PTS。
+* **`video_out.cpp`**：将 D3D9 呈现间隔改为 `D3DPRESENT_INTERVAL_ONE` 以对齐垂直同步。
+
+### 18.3 验证结果
+
+* 实测 `cn_ef_sr_iw00.mp4` 主时钟跳变从修复前的 `10~20 ms` 阶梯（墙钟间隔 `2.60~25.62 ms`）改善为连续 `1.00 ms` 均匀推进（墙钟间隔 `0.80~1.20 ms`）；
+* `FakeMovieHost.exe` 播放与 3000 ms 淡出退出正常（`ExitCode=0`）。

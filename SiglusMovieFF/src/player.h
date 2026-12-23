@@ -73,7 +73,7 @@ public:
 private:
     struct VFrame {
         std::vector<uint8_t> data;      // BGRA
-        int64_t ptsMs = 0;
+        int64_t ptsUs = 0;
         int     serial = 0;
     };
     struct APacket {
@@ -94,8 +94,9 @@ private:
     void flushQueues();
 
     int64_t masterClockMs() const;
+    int64_t masterClockUs() const;
     void    applySwsColorspace(AVColorSpace cs, AVColorRange range, AVPixelFormat fmt);
-    bool    decodeVideo(AVFrame* f, int serial, std::vector<uint8_t>& out, int64_t* ptsMs);
+    bool    decodeVideo(AVFrame* f, int serial, std::vector<uint8_t>& out, int64_t* ptsUs);
 
     // ---- containers / codecs ----
     AVFormatContext* m_fmt = nullptr;
@@ -172,9 +173,16 @@ private:
     mutable int64_t    m_lastAudioFrames = 0;
     mutable int64_t    m_lastAudioQpc = 0;
     mutable bool       m_audioClockHandoff = false;
+    // Smooth QPC-driven presentation clock gently phase-locked to the audio clock.
+    mutable bool       m_smoothInit = false;
+    mutable int64_t    m_smoothRefQpc = 0;
+    mutable double     m_smoothRefUs = 0.0;
+    mutable double     m_audioErrEmaUs = 0.0;
+    mutable bool       m_audioErrInit = false;
 
     int64_t qpcNow() const;
     int64_t wallClockMs() const;
+    int64_t wallClockUs() const;
     void    wallClockReset();
     void    wallClockPause();
     void    wallClockResume();

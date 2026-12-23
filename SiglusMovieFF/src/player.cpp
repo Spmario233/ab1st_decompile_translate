@@ -12,6 +12,54 @@ static int64_t tsToMs(int64_t ts, AVRational tb) {
     return (int64_t)((double)ts * tb.num * 1000.0 / (double)tb.den);
 }
 
+static int64_t tsToUs(int64_t ts, AVRational tb) {
+    if (ts == AV_NOPTS_VALUE || tb.num <= 0 || tb.den <= 0) return 0;
+    return (int64_t)((double)ts * (double)tb.num * 1000000.0 / (double)tb.den + 0.5);
+}
+
+#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
+#endif
+
+struct ScopedTimerResolution {
+    UINT period = 0;
+    explicit ScopedTimerResolution(UINT ms) {
+        if (timeBeginPeriod(ms) == TIMERR_NOERROR) period = ms;
+    }
+    ~ScopedTimerResolution() {
+        if (period) timeEndPeriod(period);
+    }
+};
+
+static HANDLE createHighResTimer() {
+    typedef HANDLE(WINAPI* PFN_CreateWaitableTimerExW)(
+        LPSECURITY_ATTRIBUTES, LPCWSTR, DWORD, DWORD);
+    static PFN_CreateWaitableTimerExW pCreateEx = []() -> PFN_CreateWaitableTimerExW {
+        HMODULE k32 = GetModuleHandleW(L"kernel32.dll");
+        return k32 ? (PFN_CreateWaitableTimerExW)GetProcAddress(k32, "CreateWaitableTimerExW") : nullptr;
+    }();
+    if (pCreateEx) {
+        HANDLE h = pCreateEx(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+        if (h) return h;
+    }
+    return nullptr;
+}
+
+static void highResSleepUs(HANDLE hTimer, int64_t sleepUs) {
+    if (sleepUs <= 0) return;
+    if (hTimer) {
+        LARGE_INTEGER due;
+        due.QuadPart = -(sleepUs * 10); // relative time in 100-ns ticks
+        if (SetWaitableTimer(hTimer, &due, 0, nullptr, nullptr, FALSE)) {
+            WaitForSingleObject(hTimer, INFINITE);
+            return;
+        }
+    }
+    DWORD ms = (DWORD)(sleepUs / 1000);
+    if (ms < 1) ms = 1;
+    Sleep(ms);
+}
+
 static void setError(std::string* err, const char* fmt, ...) {
     if (!err) return;
     char buf[512];
@@ -41,15 +89,20 @@ int64_t SmfPlayer::qpcNow() const {
     return t.QuadPart;
 }
 
-// Milliseconds since wallClockReset(), excluding paused intervals.
-int64_t SmfPlayer::wallClockMs() const {
+// Microseconds since wallClockReset(), excluding paused intervals.
+int64_t SmfPlayer::wallClockUs() const {
     if (!m_qpcFreq.QuadPart) return 0;
     int64_t base = m_wallBaseQpc.load();
     if (base == 0) return 0;
     int64_t end = m_pausedAtQpc.load();
     if (end == 0) end = qpcNow();          // currently running
     if (end < base) return 0;
-    return (end - base) * 1000 / m_qpcFreq.QuadPart;
+    return (int64_t)((double)(end - base) * 1000000.0 / (double)m_qpcFreq.QuadPart);
+}
+
+// Milliseconds since wallClockReset(), excluding paused intervals.
+int64_t SmfPlayer::wallClockMs() const {
+    return wallClockUs() / 1000;
 }
 
 void SmfPlayer::wallClockReset() {
@@ -59,19 +112,31 @@ void SmfPlayer::wallClockReset() {
 }
 
 void SmfPlayer::wallClockPause() {
-    if (m_pausedAtQpc.load() == 0) m_pausedAtQpc = qpcNow();
+    if (m_pausedAtQpc.load() == 0) {
+        int64_t nowQpc = qpcNow();
+        m_pausedAtQpc = nowQpc;
+        std::lock_guard<std::mutex> lk(m_clockMtx);
+        if (m_smoothInit && m_qpcFreq.QuadPart && nowQpc > m_smoothRefQpc) {
+            m_smoothRefUs += (double)(nowQpc - m_smoothRefQpc) * 1000000.0 / (double)m_qpcFreq.QuadPart;
+            m_smoothRefQpc = nowQpc;
+        }
+    }
 }
 
 void SmfPlayer::wallClockResume() {
     int64_t pausedAt = m_pausedAtQpc.exchange(0);
     if (pausedAt) {
-        int64_t delta = qpcNow() - pausedAt;
+        int64_t nowQpc = qpcNow();
+        int64_t delta = nowQpc - pausedAt;
         if (m_wallBaseQpc.load() != 0) {
             m_wallBaseQpc = m_wallBaseQpc.load() + delta;
         }
         std::lock_guard<std::mutex> lk(m_clockMtx);
         if (m_lastAudioQpc != 0) {
             m_lastAudioQpc += delta;
+        }
+        if (m_smoothInit) {
+            m_smoothRefQpc = nowQpc;
         }
     }
 }
@@ -82,6 +147,11 @@ void SmfPlayer::resetAudioClockTracking() {
     m_lastAudioFrames = 0;
     m_lastAudioQpc = qpcNow();
     m_audioClockHandoff = false;
+    m_smoothInit = false;
+    m_smoothRefQpc = 0;
+    m_smoothRefUs = 0.0;
+    m_audioErrEmaUs = 0.0;
+    m_audioErrInit = false;
 }
 
 SmfPlayer::SmfPlayer() {
@@ -649,51 +719,111 @@ int64_t SmfPlayer::positionMs() const {
 }
 
 int64_t SmfPlayer::masterClockMs() const {
-    // Prefer the audio device clock while audio is still advancing.  If the
-    // audio stream is shorter than video (e.g. 259s audio + 261s video) and
-    // drains BEFORE the reader hits container EOF, seamlessly hand off to QPC
-    // wall-clock time from the last observed audio timestamp so the remaining
-    // video frames still present and reach EOF instead of deadlocking.
-    const int64_t base = m_baseMs.load();
-    if (m_astream >= 0 && m_audio.isOpen()) {
-        int64_t frames = m_audio.playedFrames();
+    return masterClockUs() / 1000;
+}
+
+int64_t SmfPlayer::masterClockUs() const {
+    // Smooth QPC-driven master clock gently phase-locked to the DirectSound
+    // audio clock.  DirectSound's play cursor advances in discrete ~10 ms
+    // chunks (WASAPI mixer period), so using raw playedFrames() directly
+    // produces a staircase clock that causes visible beat-judder on 60 fps
+    // scrolling text.  Instead, advance continuously via QPC and slew softly
+    // toward an EMA-filtered audio offset; if audio drains before video EOF,
+    // QPC naturally continues without any handoff glitch.
+    const int64_t baseUs = m_baseMs.load() * 1000;
+    if (m_astream >= 0 && m_audio.isOpen() && m_qpcFreq.QuadPart) {
+        int64_t audioSampleQpc = 0;
+        int64_t frames = m_audio.playedFramesWithQpc(&audioSampleQpc);
         const_cast<SmfPlayer*>(this)->m_playedFrames.store(frames);
-        int64_t audioMs = base + (frames * 1000) / 48000;
+        const double invFreqUs = 1000000.0 / (double)m_qpcFreq.QuadPart;
+        const int64_t nowQpc = qpcNow();
 
         std::lock_guard<std::mutex> lk(m_clockMtx);
-        if (frames > m_lastAudioFrames) {
-            m_lastAudioFrames = frames;
-            m_lastAudioQpc = qpcNow();
-            m_audioClockHandoff = false;
-            return audioMs;
-        }
         if (m_state.load() != SmfState::Playing) {
-            return audioMs;
+            if (m_smoothInit) return (int64_t)m_smoothRefUs;
+            return baseUs + (int64_t)((double)frames * 1000000.0 / 48000.0);
         }
-        if (m_audio.isDrained() && m_aqCount.load() == 0) {
-            int64_t nowQpc = qpcNow();
-            int64_t stalledMs = (m_qpcFreq.QuadPart && m_lastAudioQpc)
-                ? ((nowQpc - m_lastAudioQpc) * 1000 / m_qpcFreq.QuadPart)
-                : 0;
-            if (m_lastAudioFrames > 0 || m_eof.load() || stalledMs > 250) {
-                if (!m_audioClockHandoff) {
-                    m_audioClockHandoff = true;
-                    if (m_lastAudioFrames == 0 && !m_eof.load()) {
-                        m_lastAudioQpc = nowQpc;
-                    }
-                    SMF_INFO("clock: audio drained at %lld ms (eof=%d), continuing on wall clock",
-                             (long long)audioMs, (int)m_eof.load());
-                }
-                int64_t extraMs = (m_qpcFreq.QuadPart && m_lastAudioQpc)
+
+        if (!m_smoothInit) {
+            if (frames > 0 && audioSampleQpc != 0) {
+                double audioUs = (double)baseUs + (double)frames * 1000000.0 / 48000.0;
+                double extraUs = (nowQpc > audioSampleQpc) ? ((double)(nowQpc - audioSampleQpc) * invFreqUs) : 0.0;
+                if (extraUs > 50000.0) extraUs = 50000.0;
+                m_smoothRefUs = audioUs + extraUs;
+                m_smoothRefQpc = nowQpc;
+                m_smoothInit = true;
+                m_lastAudioFrames = frames;
+                m_lastAudioQpc = nowQpc;
+                m_audioClockHandoff = false;
+                return (int64_t)m_smoothRefUs;
+            }
+            // Audio hasn't started advancing yet; check if audio is already
+            // drained/stalled (e.g. silent/empty audio stream).
+            if (m_audio.isDrained() && m_aqCount.load() == 0) {
+                int64_t stalledMs = m_lastAudioQpc
                     ? ((nowQpc - m_lastAudioQpc) * 1000 / m_qpcFreq.QuadPart)
                     : 0;
-                if (extraMs < 0) extraMs = 0;
-                return audioMs + extraMs;
+                if (m_eof.load() || stalledMs > 250) {
+                    m_smoothRefUs = (double)baseUs;
+                    m_smoothRefQpc = nowQpc;
+                    m_smoothInit = true;
+                    m_audioClockHandoff = true;
+                    SMF_INFO("clock: audio drained at %lld ms (eof=%d), continuing on wall clock",
+                             (long long)(baseUs / 1000), (int)m_eof.load());
+                    return (int64_t)m_smoothRefUs;
+                }
             }
+            return baseUs;
         }
-        return audioMs;
+
+        // Advance continuously by QPC since the previous query.
+        double dtUs = (nowQpc > m_smoothRefQpc) ? ((double)(nowQpc - m_smoothRefQpc) * invFreqUs) : 0.0;
+        double predUs = m_smoothRefUs + dtUs;
+
+        if (frames > m_lastAudioFrames && audioSampleQpc != 0) {
+            double audioUs = (double)baseUs + (double)frames * 1000000.0 / 48000.0;
+            double extraUs = (nowQpc > audioSampleQpc) ? ((double)(nowQpc - audioSampleQpc) * invFreqUs) : 0.0;
+            if (extraUs > 50000.0) extraUs = 50000.0;
+            double audioNowUs = audioUs + extraUs;
+            double errUs = audioNowUs - predUs;
+
+            if (!m_audioErrInit) {
+                m_audioErrEmaUs = errUs;
+                m_audioErrInit = true;
+            } else {
+                m_audioErrEmaUs = m_audioErrEmaUs * 0.90 + errUs * 0.10;
+            }
+
+            if (m_audioErrEmaUs > 80000.0 || m_audioErrEmaUs < -80000.0) {
+                // Large discontinuity (underrun / system stall): snap.
+                predUs += m_audioErrEmaUs;
+                m_audioErrEmaUs = 0.0;
+            } else if (m_audioErrEmaUs > 2000.0 || m_audioErrEmaUs < -2000.0) {
+                // Gentle bounded slew (<= 0.2 ms per ~10 ms audio step) so A/V
+                // stays locked over long videos without disturbing frame pacing.
+                double corr = m_audioErrEmaUs * 0.05;
+                if (corr > 200.0) corr = 200.0;
+                if (corr < -200.0) corr = -200.0;
+                predUs += corr;
+                m_audioErrEmaUs -= corr;
+            }
+
+            m_lastAudioFrames = frames;
+            m_lastAudioQpc = nowQpc;
+            m_audioClockHandoff = false;
+        } else if (!m_audioClockHandoff && m_audio.isDrained() && m_aqCount.load() == 0) {
+            m_audioClockHandoff = true;
+            SMF_INFO("clock: audio drained at %lld ms (eof=%d), continuing on wall clock",
+                     (long long)(predUs / 1000.0), (int)m_eof.load());
+        }
+
+        // Guarantee monotonic non-decreasing clock during normal playback.
+        if (predUs < m_smoothRefUs) predUs = m_smoothRefUs;
+        m_smoothRefUs = predUs;
+        m_smoothRefQpc = nowQpc;
+        return (int64_t)predUs;
     }
-    return base + wallClockMs();
+    return baseUs + wallClockUs();
 }
 
 // ---------------------------------------------------------------------------
@@ -752,7 +882,7 @@ void SmfPlayer::applySwsColorspace(AVColorSpace cs, AVColorRange range, AVPixelF
     }
 }
 
-bool SmfPlayer::decodeVideo(AVFrame* f, int serial, std::vector<uint8_t>& out, int64_t* ptsMs) {
+bool SmfPlayer::decodeVideo(AVFrame* f, int serial, std::vector<uint8_t>& out, int64_t* ptsUs) {
     AVColorSpace cs = (f->colorspace != AVCOL_SPC_UNSPECIFIED)
         ? f->colorspace : (m_vdec ? m_vdec->colorspace : AVCOL_SPC_UNSPECIFIED);
     AVColorRange cr = (f->color_range != AVCOL_RANGE_UNSPECIFIED)
@@ -768,13 +898,13 @@ bool SmfPlayer::decodeVideo(AVFrame* f, int serial, std::vector<uint8_t>& out, i
     int64_t best = f->best_effort_timestamp;
     if (best == AV_NOPTS_VALUE) best = f->pts;
     if (best != AV_NOPTS_VALUE) {
-        *ptsMs = tsToMs(best, m_vtimeBase);
+        *ptsUs = tsToUs(best, m_vtimeBase);
     } else if (m_frameRate > 0.0) {
         // No timestamps at all: synthesise from the frame rate, indexed per serial.
         if (serial != m_ptsSerial) { m_ptsSerial = serial; m_ptsCounter = 0; }
-        *ptsMs = (int64_t)(1000.0 * (double)m_ptsCounter++ / m_frameRate);
+        *ptsUs = (int64_t)(1000000.0 * (double)m_ptsCounter++ / m_frameRate + 0.5);
     } else {
-        *ptsMs = m_baseMs.load();
+        *ptsUs = m_baseMs.load() * 1000;
     }
     return true;
 }
@@ -900,7 +1030,7 @@ void SmfPlayer::readerLoop() {
                 lk.unlock();
                 m_qcvFull.notify_all();
                 if ((++m_decodedFrames % 30) == 0)
-                    SMF_DBG("decode: %lld frames, last pts=%lld ms", (long long)m_decodedFrames, (long long)pts);
+                    SMF_DBG("decode: %lld frames, last pts=%lld ms", (long long)m_decodedFrames, (long long)(pts / 1000));
             }
             if (ret >= 0) {
                 while (avcodec_receive_frame(m_vdec, m_vframe) == 0) {
@@ -917,7 +1047,7 @@ void SmfPlayer::readerLoop() {
                     lk.unlock();
                     m_qcvFull.notify_all();
                     if ((++m_decodedFrames % 30) == 0)
-                        SMF_DBG("decode: %lld frames, last pts=%lld ms", (long long)m_decodedFrames, (long long)pts);
+                        SMF_DBG("decode: %lld frames, last pts=%lld ms", (long long)m_decodedFrames, (long long)(pts / 1000));
                 }
             }
             av_packet_unref(m_pkt);
@@ -993,6 +1123,8 @@ void SmfPlayer::readerLoop() {
 
 void SmfPlayer::presenterLoop() {
     SetThreadDescription(GetCurrentThread(), L"SmfPresenter");
+    ScopedTimerResolution timerGuard(1);
+    HANDLE hTimer = createHighResTimer();
     SmfVideoOut* vo = m_vout ? m_vout : &m_voutLocal;
     int lastSerial = -1;
     const bool skipPresent = noPresent();
@@ -1026,7 +1158,7 @@ void SmfPlayer::presenterLoop() {
         if (f.serial != lastSerial) { lastSerial = f.serial; }
 
         // Wait until playback is running and it is this frame's time to be shown.
-        int64_t diff = 0;
+        int64_t diffUs = 0;
         for (;;) {
             if (!m_run || m_seekTargetMs.load() >= 0 || f.serial != m_serial.load()) break;
             SmfState st = m_state.load();
@@ -1040,11 +1172,17 @@ void SmfPlayer::presenterLoop() {
                 continue;
             }
             if (st == SmfState::EndOfStream) break;
-            int64_t now = masterClockMs();
-            diff = f.ptsMs - now;
-            if (diff <= 2) break;                       // due (or late)
-            if (diff > 1000) diff = 1000;
-            Sleep((DWORD)(diff > 15 ? 5 : 1));
+            int64_t nowUs = masterClockUs();
+            diffUs = f.ptsUs - nowUs;
+            if (diffUs <= 200) break;                   // due (within 0.2 ms) or late
+            if (diffUs > 1000000) diffUs = 1000000;
+            if (diffUs > 2500) {
+                int64_t sleepUs = diffUs - 2000;
+                if (sleepUs > 10000) sleepUs = 10000;
+                highResSleepUs(hTimer, sleepUs);
+            } else {
+                YieldProcessor();
+            }
         }
         if (!m_run) { releaseVideoBuffer(std::move(f.data)); break; }
         if (f.serial != m_serial.load() || skipPresent) {
@@ -1053,7 +1191,7 @@ void SmfPlayer::presenterLoop() {
         }
 
         // Drop a stale frame if we are >80 ms behind and a newer frame is already ready.
-        if (diff < -80) {
+        if (diffUs < -80000) {
             bool hasNewer = false;
             {
                 std::lock_guard<std::mutex> lk(m_qmtx);
@@ -1072,6 +1210,7 @@ void SmfPlayer::presenterLoop() {
         }
         releaseVideoBuffer(std::move(f.data));
     }
+    if (hTimer) CloseHandle(hTimer);
 }
 
 // ---------------------------------------------------------------------------

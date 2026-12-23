@@ -137,6 +137,11 @@ bool SmfAudioOut::open(int sampleRate, int channels, int bytesPerSample) {
     m_writtenBytes = 0;
     m_playedBytes = 0;
     m_playedFrames = 0;
+    {
+        std::lock_guard<std::mutex> plk(m_posMtx);
+        m_posFrames = 0;
+        m_posQpc = 0;
+    }
     m_paused = true;     // wait until SmfPlayer::play() unpauses and audio is primed
     m_clearReq = 0;
 
@@ -236,6 +241,8 @@ bool SmfAudioOut::pump() {
     if (m_playing) {
         DWORD play = 0, write = 0;
         if (SUCCEEDED(m_buf->GetCurrentPosition(&play, &write))) {
+            LARGE_INTEGER qpcNow;
+            QueryPerformanceCounter(&qpcNow);
             DWORD adv = (play + m_bufBytes - m_lastPlayPos) % m_bufBytes;
             m_lastPlayPos = play;
             int64_t played = m_playedBytes.load() + (int64_t)adv;
@@ -247,7 +254,13 @@ bool SmfAudioOut::pump() {
                 m_writePos = write - (write % (DWORD)m_blockAlign);
             }
             m_playedBytes.store(played);
-            m_playedFrames.store(bytesToFrames(played, m_blockAlign));
+            int64_t frames = bytesToFrames(played, m_blockAlign);
+            m_playedFrames.store(frames);
+            if (adv > 0) {
+                std::lock_guard<std::mutex> plk(m_posMtx);
+                m_posFrames = frames;
+                m_posQpc = qpcNow.QuadPart;
+            }
         }
     }
 
@@ -348,6 +361,11 @@ void SmfAudioOut::feederLoop() {
                 m_writtenBytes = 0;
                 m_playedBytes = 0;
                 m_playedFrames = 0;
+                {
+                    std::lock_guard<std::mutex> plk(m_posMtx);
+                    m_posFrames = 0;
+                    m_posQpc = 0;
+                }
             }
         }
         pump();
@@ -363,6 +381,12 @@ void SmfAudioOut::feederLoop() {
 
 int64_t SmfAudioOut::playedFrames() const {
     return m_playedFrames.load();
+}
+
+int64_t SmfAudioOut::playedFramesWithQpc(int64_t* qpcOut) const {
+    std::lock_guard<std::mutex> plk(m_posMtx);
+    if (qpcOut) *qpcOut = m_posQpc;
+    return m_posFrames;
 }
 
 void SmfAudioOut::setVolume(float v) {
