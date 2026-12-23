@@ -209,13 +209,303 @@ def sample_staffroll_frame(table: np.ndarray, scale: int, pad: int, d_1x: float)
 
 
 def resolve_default_staffroll() -> str:
-    local = os.path.join(FOLDER, "staffroll-translated-4x.png")
-    if os.path.exists(local):
-        return local
-    orig = os.path.join(ORIG_DIR, "staffroll-translated-4x.png")
-    if os.path.exists(orig):
-        return orig
-    return local
+    for name in ("staffroll-translated-6x.png", "staffroll-translated-4x.png"):
+        local = os.path.join(FOLDER, name)
+        if os.path.exists(local):
+            return local
+    for name in ("staffroll-translated-6x.png", "staffroll-translated-4x.png"):
+        orig = os.path.join(ORIG_DIR, name)
+        if os.path.exists(orig):
+            return orig
+    return os.path.join(FOLDER, "staffroll-translated-4x.png")
+
+
+class MaedaDissolveEffect:
+    """
+    Tribute particle-dissolve effect for the '游戏设计 / 麻枝 准' credit block.
+
+    When the target 1x Y-band [y0_1x, y1_1x) scrolls up to `trigger_y` (near the
+    top 1/4 = 3/4-up mark of the 720p screen), an organic noisy erosion wave sweeps
+    across the text from upper-left to lower-right, turning every pixel into luminous
+    blue-white stardust particles that drift gently upward-left within a compact range
+    and fade into the starry night sky.
+    """
+
+    def __init__(
+        self,
+        table: np.ndarray,
+        scale: int,
+        pad: int,
+        x_lo: int,
+        x_hi: int,
+        y0_1x: int,
+        y1_1x: int,
+        trigger_y: float,
+        fps: float,
+        speed_px_per_frame: float,
+        start_f: float,
+        seed: int = 20100625,
+    ):
+        self.y0_1x = int(y0_1x)
+        self.y1_1x = int(y1_1x)
+        self.x_lo = int(x_lo)
+        self.x_hi = int(x_hi)
+        self.w_act = x_hi - x_lo
+        self.bh = self.y1_1x - self.y0_1x
+        self.fps = float(fps)
+        self.speed = float(speed_px_per_frame)
+        self.start_f = float(start_f)
+        self.y_center_1x = 0.5 * (self.y0_1x + self.y1_1x)
+
+        # Frame when the block center reaches `trigger_y` on screen:
+        # y_screen = H0 - d_1x + y_center_1x == trigger_y  =>  d_1x = H0 - trigger_y + y_center_1x
+        d_trigger = (H0 - float(trigger_y)) + self.y_center_1x
+        self.n_trigger = self.start_f + d_trigger / max(self.speed, 1e-9)
+
+        # Extract exact 1x box-filtered premultiplied YUVA patch for [y0_1x, y1_1x)
+        p0 = pad + self.y0_1x * scale
+        p1 = pad + self.y1_1x * scale
+        blk = table[p0:p1].reshape(self.bh, scale, self.w_act, 4)
+        avg = blk.sum(axis=1, dtype=np.int32).astype(np.float32) * np.float32(1.0 / scale)
+        inv_yq = np.float32(1.0 / YUV_Q)
+        inv_aq = np.float32(1.0 / ALPHA_Q)
+        yp = avg[..., 0] * inv_yq
+        dup = avg[..., 1] * inv_yq
+        dvp = avg[..., 2] * inv_yq
+        al = np.clip(avg[..., 3] * inv_aq, 0.0, 1.0)
+
+        # Build smooth multi-scale organic noise field over (bh, w_act)
+        rng = np.random.default_rng(seed)
+        yy, xx = np.mgrid[0:self.bh, 0:self.w_act].astype(np.float32)
+
+        # Active bounding box inside the band (for normalized diagonal sweep)
+        nz = al > 0.015
+        if nz.any():
+            ys_nz, xs_nz = np.nonzero(nz)
+            x_min, x_max = float(xs_nz.min()), float(xs_nz.max())
+            y_min, y_max = float(ys_nz.min()), float(ys_nz.max())
+        else:
+            x_min, x_max, y_min, y_max = 0.0, float(self.w_act - 1), 0.0, float(self.bh - 1)
+
+        nx = np.clip((xx - x_min) / max(x_max - x_min, 1.0), 0.0, 1.0)
+        ny = np.clip((yy - y_min) / max(y_max - y_min, 1.0), 0.0, 1.0)
+
+        # Low-frequency + medium-frequency trigonometric noise + fine grain
+        noise = (
+            0.22 * np.sin(xx * 0.11 + yy * 0.09 + 0.7) * np.cos(xx * 0.07 - yy * 0.13 + 1.4)
+            + 0.14 * np.sin(xx * 0.27 - yy * 0.21 + 2.3)
+            + 0.18 * rng.uniform(0.0, 1.0, size=(self.bh, self.w_act)).astype(np.float32)
+        )
+        # Normalize release time t_emit into [0.0, 1.35] seconds (upper-left dissolves first)
+        raw_t = 0.65 * nx + 0.35 * ny + noise
+        r_lo = float(raw_t[nz].min()) if nz.any() else 0.0
+        r_hi = float(raw_t[nz].max()) if nz.any() else 1.0
+        self.sweep_dur = 1.35
+        self.t_emit_map = np.clip((raw_t - r_lo) / max(r_hi - r_lo, 1e-6), 0.0, 1.0) * self.sweep_dur
+        self.fade_edge = 0.14  # smooth erosion transition width (seconds)
+
+        # Build particle arrays from all visible pixels in the band
+        py_idx, px_idx = np.nonzero(al > 0.018)
+        n_p = len(py_idx)
+        self.n_particles = n_p
+        self.p_x0 = (px_idx.astype(np.float32) + float(self.x_lo))
+        self.p_ysrc = (py_idx.astype(np.float32) + float(self.y0_1x))
+        self.p_yp = yp[py_idx, px_idx].astype(np.float32)
+        self.p_dup = dup[py_idx, px_idx].astype(np.float32)
+        self.p_dvp = dvp[py_idx, px_idx].astype(np.float32)
+        self.p_al = al[py_idx, px_idx].astype(np.float32)
+        self.p_temit = self.t_emit_map[py_idx, px_idx].astype(np.float32)
+
+        # Compact upper-left drift velocities (px/sec) + gentle organic sway
+        # Total drift over ~1.8s: ~35..85 px left, ~30..75 px up (compact, poetic scatter)
+        self.p_vx = -rng.uniform(14.0, 42.0, size=n_p).astype(np.float32)
+        self.p_vy = -rng.uniform(16.0, 46.0, size=n_p).astype(np.float32)
+        self.p_ax = -rng.uniform(3.0, 12.0, size=n_p).astype(np.float32)
+        self.p_ay = -rng.uniform(2.0, 10.0, size=n_p).astype(np.float32)
+        self.p_life = rng.uniform(1.35, 2.35, size=n_p).astype(np.float32)
+        self.p_sway_amp = rng.uniform(2.0, 7.5, size=n_p).astype(np.float32)
+        self.p_sway_freq = rng.uniform(1.8, 3.8, size=n_p).astype(np.float32)
+        self.p_phase = rng.uniform(0.0, 2.0 * np.pi, size=n_p).astype(np.float32)
+        self.p_twinkle_freq = rng.uniform(7.0, 14.0, size=n_p).astype(np.float32)
+
+        # Select ~180 bright core pixels to also emit soft glowing starlight sparks
+        bright_mask = (self.p_yp > 140.0) & (self.p_al > 0.65)
+        bright_ids = np.nonzero(bright_mask)[0]
+        if len(bright_ids) > 180:
+            self.spark_ids = rng.choice(bright_ids, size=180, replace=False)
+        else:
+            self.spark_ids = bright_ids
+
+        self.max_dur = self.sweep_dur + float(self.p_life.max() if n_p else 2.5) + 0.1
+        self.n_end = self.n_trigger + self.max_dur * self.fps
+        print(f"dissolve : Maeda Jun tribute active on 1x y=[{self.y0_1x}..{self.y1_1x}) "
+              f"({n_p} particles, {len(self.spark_ids)} star-sparks)")
+        print(f"           triggers at frame {self.n_trigger:.1f} (t={self.n_trigger/self.fps:.2f}s, "
+              f"screen y={trigger_y:.0f}) -> finishes at t={self.n_end/self.fps:.2f}s")
+
+    def is_active(self, n: int) -> bool:
+        return n >= self.n_trigger
+
+    def is_particles_alive(self, n: int) -> bool:
+        return self.n_trigger <= n <= self.n_end
+
+    def mask_intact_staffroll(
+        self,
+        n: int,
+        d_1x: float,
+        y_p: np.ndarray,
+        du_p: np.ndarray,
+        dv_p: np.ndarray,
+        alpha: np.ndarray,
+    ) -> None:
+        """In-place mask out eroded pixels of the target band from the scrolled staffroll."""
+        if n < self.n_trigger:
+            return
+        t_rel = (n - self.n_trigger) / self.fps
+        # Screen row range corresponding to [y0_1x, y1_1x)
+        r0_f = H0 - d_1x + self.y0_1x
+        r0 = int(np.floor(r0_f))
+        r1 = int(np.ceil(r0_f + self.bh))
+        sr0 = max(0, r0)
+        sr1 = min(H0, r1)
+        if sr0 >= sr1:
+            return
+
+        if t_rel >= self.sweep_dur + self.fade_edge:
+            y_p[sr0:sr1] = 0.0
+            du_p[sr0:sr1] = 0.0
+            dv_p[sr0:sr1] = 0.0
+            alpha[sr0:sr1] = 0.0
+            return
+
+        # Map each screen row in [sr0, sr1) back to its band row
+        src_rows = np.clip(np.rint(np.arange(sr0, sr1, dtype=np.float32) - r0_f).astype(np.int32), 0, self.bh - 1)
+        t_em = self.t_emit_map[src_rows]
+        # Intact weight = 1 before t_em, smoothly drops to 0 over fade_edge
+        keep = np.clip(1.0 - (t_rel - t_em) / self.fade_edge, 0.0, 1.0)
+        y_p[sr0:sr1] *= keep
+        du_p[sr0:sr1] *= keep
+        dv_p[sr0:sr1] *= keep
+        alpha[sr0:sr1] *= keep
+
+    def composite_particles(self, n: int, out_buf: np.ndarray) -> None:
+        """Render and composite released stardust particles onto float32 YUV `out_buf`."""
+        if not self.is_particles_alive(n) or self.n_particles == 0:
+            return
+        t_rel = (n - self.n_trigger) / self.fps
+        dt = t_rel - self.p_temit
+        alive = (dt > 0.0) & (dt < self.p_life)
+        if not alive.any():
+            return
+
+        idx = np.nonzero(alive)[0]
+        dt_a = dt[idx]
+        u = dt_a / self.p_life[idx]
+
+        # Exact screen Y at the moment each particle detached
+        n_emit = self.n_trigger + self.p_temit[idx] * self.fps
+        d_emit = (n_emit - self.start_f) * self.speed
+        y0_scr = H0 - d_emit + self.p_ysrc[idx]
+
+        # Compact upper-left drift + gentle curl sway
+        sway = self.p_sway_amp[idx] * np.sin(dt_a * self.p_sway_freq[idx] + self.p_phase[idx])
+        px = self.p_x0[idx] + self.p_vx[idx] * dt_a + 0.5 * self.p_ax[idx] * dt_a * dt_a + sway * 0.65
+        py = y0_scr + self.p_vy[idx] * dt_a + 0.5 * self.p_ay[idx] * dt_a * dt_a - sway * 0.35
+
+        # Smooth fade-in matching erosion edge + gentle starlight twinkle + smooth fade-out
+        fade_in = np.clip(dt_a / self.fade_edge, 0.0, 1.0)
+        fade_out = np.power(np.clip(1.0 - u, 0.0, 1.0), 1.65)
+        twinkle = 0.84 + 0.16 * np.sin(dt_a * self.p_twinkle_freq[idx] + self.p_phase[idx])
+        w_vis = (fade_in * fade_out * twinkle).astype(np.float32)
+
+        # Keep in-bounds particles (need 1px border for bilinear splat)
+        inb = (px >= 1.0) & (px < W0 - 2.0) & (py >= 1.0) & (py < H0 - 2.0) & (w_vis > 1e-4)
+        if not inb.any():
+            return
+
+        px = px[inb]
+        py = py[inb]
+        w_vis = w_vis[inb]
+        sel = idx[inb]
+
+        # Slight luminance boost on freshly detached motes for a luminous stardust feel
+        boost = 1.0 + 0.28 * np.sin(np.clip(u[inb], 0.0, 1.0) * np.pi)
+        p_y = self.p_yp[sel] * w_vis * boost
+        p_du = self.p_dup[sel] * w_vis * boost
+        p_dv = self.p_dvp[sel] * w_vis * boost
+        p_a = self.p_al[sel] * w_vis
+
+        # Accumulate into a small active bounding box for speed
+        x0_i = np.floor(px).astype(np.int32)
+        y0_i = np.floor(py).astype(np.int32)
+        fx = (px - x0_i).astype(np.float32)
+        fy = (py - y0_i).astype(np.float32)
+
+        bx0 = max(0, int(x0_i.min()) - 2)
+        bx1 = min(W0, int(x0_i.max()) + 4)
+        by0 = max(0, int(y0_i.min()) - 2)
+        by1 = min(H0, int(y0_i.max()) + 4)
+        bw = bx1 - bx0
+        bh = by1 - by0
+
+        lx = x0_i - bx0
+        ly = y0_i - by0
+
+        acc = np.zeros((4, bh, bw), dtype=np.float32)
+        for dy_o, wy in ((0, 1.0 - fy), (1, fy)):
+            for dx_o, wx in ((0, 1.0 - fx), (1, fx)):
+                wt = wx * wy
+                ry = ly + dy_o
+                rx = lx + dx_o
+                np.add.at(acc[0], (ry, rx), p_y * wt)
+                np.add.at(acc[1], (ry, rx), p_du * wt)
+                np.add.at(acc[2], (ry, rx), p_dv * wt)
+                np.add.at(acc[3], (ry, rx), p_a * wt)
+
+        # Soft 3x3 starlight halo for selected bright sparks
+        if len(self.spark_ids):
+            dt_s = t_rel - self.p_temit[self.spark_ids]
+            s_alive = (dt_s > 0.0) & (dt_s < self.p_life[self.spark_ids])
+            if s_alive.any():
+                s_idx = self.spark_ids[s_alive]
+                dt_sa = dt_s[s_alive]
+                u_s = dt_sa / self.p_life[s_idx]
+                n_em_s = self.n_trigger + self.p_temit[s_idx] * self.fps
+                y0_s = H0 - (n_em_s - self.start_f) * self.speed + self.p_ysrc[s_idx]
+                sway_s = self.p_sway_amp[s_idx] * np.sin(dt_sa * self.p_sway_freq[s_idx] + self.p_phase[s_idx])
+                sx = np.rint(self.p_x0[s_idx] + self.p_vx[s_idx] * dt_sa + 0.5 * self.p_ax[s_idx] * dt_sa * dt_sa + sway_s * 0.65).astype(np.int32)
+                sy = np.rint(y0_s + self.p_vy[s_idx] * dt_sa + 0.5 * self.p_ay[s_idx] * dt_sa * dt_sa - sway_s * 0.35).astype(np.int32)
+                s_vis = (np.clip(dt_sa / self.fade_edge, 0.0, 1.0)
+                         * np.power(np.clip(1.0 - u_s, 0.0, 1.0), 1.4)
+                         * (0.75 + 0.25 * np.sin(dt_sa * 16.0 + self.p_phase[s_idx]))).astype(np.float32)
+                s_in = (sx >= bx0 + 1) & (sx < bx1 - 1) & (sy >= by0 + 1) & (sy < by1 - 1) & (s_vis > 0.02)
+                if s_in.any():
+                    lsx = sx[s_in] - bx0
+                    lsy = sy[s_in] - by0
+                    sv = s_vis[s_in]
+                    # Soft luminous blue-white star halo
+                    for oy, ox, k in (
+                        (0, 0, 0.45),
+                        (-1, 0, 0.22), (1, 0, 0.22), (0, -1, 0.22), (0, 1, 0.22),
+                        (-1, -1, 0.10), (-1, 1, 0.10), (1, -1, 0.10), (1, 1, 0.10),
+                    ):
+                        np.add.at(acc[0], (lsy + oy, lsx + ox), 210.0 * sv * k)
+                        np.add.at(acc[1], (lsy + oy, lsx + ox), 36.0 * sv * k)
+                        np.add.at(acc[2], (lsy + oy, lsx + ox), -18.0 * sv * k)
+                        np.add.at(acc[3], (lsy + oy, lsx + ox), 0.75 * sv * k)
+
+        # Normalize over-accumulated overlapping particles gracefully
+        a_eff = np.clip(acc[3], 0.0, 1.0)
+        scale_norm = np.where(acc[3] > 1.0, 1.0 / np.maximum(acc[3], 1e-6), 1.0)
+        py_c = acc[0] * scale_norm
+        pdu_c = acc[1] * scale_norm
+        pdv_c = acc[2] * scale_norm
+
+        ia = 1.0 - a_eff
+        sub = out_buf[:, by0:by1, bx0:bx1]
+        sub[0] = sub[0] * ia + py_c
+        sub[1] = 128.0 + (sub[1] - 128.0) * ia + pdu_c
+        sub[2] = 128.0 + (sub[2] - 128.0) * ia + pdv_c
 
 
 def main():
@@ -248,6 +538,18 @@ def main():
                     help="Alias for --dither none")
     ap.add_argument("--limit", type=int, default=0,
                     help="Render only first N frames (smoke test)")
+    ap.add_argument("--start-frame", type=int, default=0,
+                    help="Optional first output frame index to render (for quick segment previews)")
+    ap.add_argument("--end-frame", type=int, default=0,
+                    help="Optional exclusive last output frame index (0 = full length)")
+    ap.add_argument("--maeda-dissolve", dest="maeda_dissolve", action="store_true", default=True,
+                    help="Enable Maeda Jun tribute particle-dissolve effect (default: enabled)")
+    ap.add_argument("--no-maeda-dissolve", dest="maeda_dissolve", action="store_false",
+                    help="Disable Maeda Jun tribute particle-dissolve effect")
+    ap.add_argument("--maeda-y-band", default="1270,1410",
+                    help="Hardcoded 1x Y-range (y0,y1) of '游戏设计 / 麻枝 准' in staffroll PNG")
+    ap.add_argument("--maeda-trigger-y", type=float, default=140.0,
+                    help="Screen Y row (px from top) where Maeda Jun dissolve begins (default: 140 -> sweeps across top 5/6 mark y=120)")
     a = ap.parse_args()
     if a.no_dither:
         a.dither = "none"
@@ -322,6 +624,24 @@ def main():
     else:
         print("roll     : disabled (--no-staffroll)")
 
+    # 2b. Optional Maeda Jun tribute particle dissolve effect
+    maeda_fx: MaedaDissolveEffect | None = None
+    if (not a.no_staffroll) and a.maeda_dissolve and table is not None:
+        my0, my1 = [int(v.strip()) for v in a.maeda_y_band.split(",")]
+        maeda_fx = MaedaDissolveEffect(
+            table=table,
+            scale=scale,
+            pad=pad,
+            x_lo=x_lo,
+            x_hi=x_hi,
+            y0_1x=my0,
+            y1_1x=my1,
+            trigger_y=a.maeda_trigger_y,
+            fps=fps,
+            speed_px_per_frame=speed,
+            start_f=start_f,
+        )
+
     # 3. Verify output path is writable before starting
     out_abs = os.path.abspath(a.out)
     outdir = os.path.dirname(out_abs) or "."
@@ -389,12 +709,15 @@ def main():
             + rng.uniform(-0.375, 0.375, (DITHER_PERIOD, 3, H0, W0)).astype(np.float32)
         )
 
-    total_frames = a.limit if a.limit > 0 else n_total
+    frame_begin = max(0, a.start_frame)
+    frame_end = a.end_frame if a.end_frame > 0 else (a.limit if a.limit > 0 else n_total)
+    frame_end = min(frame_end, n_total)
+    total_frames = frame_end - frame_begin
     frozen_tail_bytes: bytes | None = None
     out_buf = np.empty((3, H0, W0), dtype=np.float32)
     t_render = time.time()
 
-    for n in range(total_frames):
+    for n in range(frame_begin, frame_end):
         # Fast path: frozen tail (n >= end_f and sky already black)
         if (not a.no_staffroll) and n >= end_f and n >= n_black and frozen_tail_bytes is not None:
             try:
@@ -443,6 +766,8 @@ def main():
         # 2. Composite premultiplied staffroll directly in float32 YUV (only on active cols [x_lo:x_hi])
         if has_roll:
             y_p, du_p, dv_p, alpha = sample_staffroll_frame(table, scale, pad, d_1x)
+            if maeda_fx is not None and maeda_fx.is_active(n):
+                maeda_fx.mask_intact_staffroll(n, d_1x, y_p, du_p, dv_p, alpha)
             if is_sky:
                 out_buf[:] = bg
                 ia = 1.0 - alpha
@@ -458,6 +783,9 @@ def main():
                 out_buf[2, :, x_lo:x_hi] = 128.0 + dv_p
         else:
             out_buf[:] = bg
+
+        if maeda_fx is not None and maeda_fx.is_particles_alive(n):
+            maeda_fx.composite_particles(n, out_buf)
 
         # 3. Single final quantization to uint8 (with low-entropy sky dithering on active sky only)
         if is_sky and bayer4_shifts is not None:
