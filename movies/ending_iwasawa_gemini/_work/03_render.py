@@ -508,6 +508,362 @@ class MaedaDissolveEffect:
         sub[2] = 128.0 + (sub[2] - 128.0) * ia + pdv_c
 
 
+class LyricsDissolveOverlay:
+    """
+    Renders ASS lyrics directly in float32 YUV inside 03_render.py with:
+      - Exact libass RGBA rasterization (matching 华文中宋 bold + blue outline)
+      - Original 300ms fade-in unchanged
+      - Pixel-level stardust dissolve (default 1500ms) matching MaedaDissolveEffect,
+        automatically extending each line's end time into trailing silence (up to +1.2s)
+        without ever colliding with the next lyric line.
+    """
+
+    def __init__(
+        self,
+        ass_path: str,
+        fps: float,
+        fade_in_ms: float = 300.0,
+        dissolve_ms: float = 1500.0,
+        extend_ms: float = 1200.0,
+        seed: int = 20261224,
+    ):
+        self.fps = float(fps)
+        self.fade_in_s = float(fade_in_ms) / 1000.0
+        self.dissolve_s = float(dissolve_ms) / 1000.0
+        self.extend_s = max(0.0, float(extend_ms) / 1000.0)
+        self.lines: list[dict] = []
+
+        header_lines: list[str] = []
+        raw_events: list[tuple[float, float, str, str]] = []
+
+        def _parse_ts(ts: str) -> float:
+            h, m, s = ts.strip().split(":")
+            sec, cs = s.split(".")
+            return int(h) * 3600.0 + int(m) * 60.0 + int(sec) + int(cs) / 100.0
+
+        with open(ass_path, "r", encoding="utf-8-sig") as f:
+            in_events = False
+            for raw in f.read().splitlines():
+                if raw.startswith("Dialogue:"):
+                    body = raw[len("Dialogue:"):].lstrip()
+                    parts = body.split(",", 9)
+                    if len(parts) == 10 and parts[3] == "Default":
+                        clean_txt = re.sub(r"\{[^}]*\}", "", parts[9])
+                        raw_events.append((_parse_ts(parts[1]), _parse_ts(parts[2]), parts[3], clean_txt))
+                    continue
+                if raw.strip().lower() == "[events]":
+                    in_events = True
+                if not in_events or raw.startswith("Format:") or raw.strip().lower() == "[events]":
+                    header_lines.append(raw)
+
+        if not raw_events:
+            print(f"lyrics   : no Default Dialogue lines found in {ass_path}")
+            return
+
+        # Rasterize crisp white lyric cores at 2x supersampling onto pure black via libass,
+        # then generate an exact float32 Gaussian sapphire-blue (#0038FF) outer glow matching
+        # staffroll_editor.html (zero double-premultiplication, zero muddy/dark halo!).
+        ss = 2
+        crop_w, crop_h = 960, 128
+        tmp_name = "_tmp_lyrics_raster.ass"
+        tmp_ass = os.path.join(HERE, tmp_name)
+        # Regular weight (\b0) + 0.4px white stroke bolding (matching HTML boldWidth=0.4)
+        core_tag = r"{\b0\bord0.4\blur0.15\shad0\1c&H00FFFFFF&\3c&H00FFFFFF&}"
+        with open(tmp_ass, "w", encoding="utf-8-sig", newline="\r\n") as f:
+            for hl in header_lines:
+                # Force full-range PC.601 so libass renders pure 255 white
+                if hl.strip().startswith("YCbCr Matrix:"):
+                    f.write("YCbCr Matrix: PC.601\n")
+                else:
+                    f.write(hl + "\n")
+            for idx, (_s, _e, style, txt) in enumerate(raw_events):
+                t0_s = f"0:00:{idx:02d}.00"
+                t1_s = f"0:00:{idx + 1:02d}.00"
+                f.write(f"Dialogue: 0,{t0_s},{t1_s},{style},,0,0,0,,{core_tag}{txt}\n")
+
+        cmd = [
+            FFMPEG, "-v", "error",
+            "-f", "lavfi", "-i", f"color=c=black:s={W0 * ss}x{H0 * ss}:r=1:d={len(raw_events)},format=rgb24",
+            "-vf", f"ass={tmp_name},crop={crop_w * ss}:{crop_h * ss}:0:0",
+            "-f", "rawvideo", "-pix_fmt", "rgb24", "-",
+        ]
+        raw_bytes = subprocess.check_output(cmd, cwd=HERE)
+        try:
+            os.remove(tmp_ass)
+        except OSError:
+            pass
+
+        frames_rgb_ss = np.frombuffer(raw_bytes, dtype=np.uint8).reshape(len(raw_events), crop_h * ss, crop_w * ss, 3)
+
+        # Separable 1D Gaussian blur helper (sigma ~ 2.0 px at 1x -> matches HTML shadowBlur=4)
+        def _gauss_blur_2d(img: np.ndarray, sigma: float = 2.0) -> np.ndarray:
+            rad = int(np.ceil(sigma * 3.0))
+            kx = np.arange(-rad, rad + 1, dtype=np.float32)
+            ker = np.exp(-0.5 * (kx / sigma) ** 2)
+            ker /= ker.sum()
+            # Pad & convolve horizontally then vertically
+            p = np.pad(img, ((0, 0), (rad, rad)), mode="constant")
+            h_out = np.zeros_like(img, dtype=np.float32)
+            for k_i, w_k in enumerate(ker):
+                h_out += w_k * p[:, k_i:k_i + img.shape[1]]
+            pv = np.pad(h_out, ((rad, rad), (0, 0)), mode="constant")
+            v_out = np.zeros_like(img, dtype=np.float32)
+            for k_i, w_k in enumerate(ker):
+                v_out += w_k * pv[k_i:k_i + img.shape[0], :]
+            return v_out
+
+        inv_255 = np.float32(1.0 / 255.0)
+        rng = np.random.default_rng(seed)
+
+        for idx, (orig_s, orig_e, _style, _txt) in enumerate(raw_events):
+            nxt_s = raw_events[idx + 1][0] if idx + 1 < len(raw_events) else 9999.0
+            # Extend end time into trailing silence (up to +extend_s) without colliding with next line
+            t_end = min(orig_e + self.extend_s, nxt_s - 0.04)
+            t_end = max(t_end, orig_e)
+            t_dis_start = max(orig_s + self.fade_in_s + 0.10, t_end - self.dissolve_s)
+            dis_dur = max(0.25, t_end - t_dis_start)
+
+            # Downsample 2x -> 1x exact box filter for ultra-clean anti-aliased white core alpha
+            core_ss = frames_rgb_ss[idx].mean(axis=2, dtype=np.float32) * inv_255
+            core_1x = core_ss.reshape(crop_h, ss, crop_w, ss).mean(axis=(1, 3))
+            # Normalize peak white cleanly to 1.0 in case libass clamped slightly below 255
+            peak = float(core_1x.max())
+            if peak < 0.05:
+                continue
+            if peak < 0.995:
+                core_1x = np.clip(core_1x / peak, 0.0, 1.0)
+
+            # Generate pure luminous sapphire-blue (#0038FF) outer glow matching HTML 3-pass shadowBlur=4
+            blur1 = _gauss_blur_2d(core_1x, sigma=2.1)
+            glow_a = np.clip(1.0 - np.power(1.0 - np.clip(blur1, 0.0, 1.0), 3.0), 0.0, 1.0)
+
+            # Premultiplied Over: crisp pure white (255,255,255) over luminous blue (0,56,255)
+            ia_core = 1.0 - core_1x
+            glow_vis = glow_a * ia_core
+            al_full = np.clip(core_1x + glow_vis, 0.0, 1.0)
+
+            nz_y, nz_x = np.nonzero(al_full > 0.006)
+            if len(nz_x) == 0:
+                continue
+            x0 = max(0, int(nz_x.min()) - 2)
+            x1 = min(crop_w, int(nz_x.max()) + 3)
+            y0 = max(0, int(nz_y.min()) - 2)
+            y1 = min(crop_h, int(nz_y.max()) + 3)
+
+            c_sub = core_1x[y0:y1, x0:x1]
+            g_sub = glow_vis[y0:y1, x0:x1]
+            al = al_full[y0:y1, x0:x1].astype(np.float32)
+
+            # Exact premultiplied RGB: pure white core + pure #0038FF glow (ZERO black/muddy fringe!)
+            rp = (255.0 * c_sub + 0.0 * g_sub).astype(np.float32)
+            gp = (255.0 * c_sub + 56.0 * g_sub).astype(np.float32)
+            bp = (255.0 * c_sub + 255.0 * g_sub).astype(np.float32)
+
+            yp = KR * rp + KG * gp + KB * bp
+            dup = (bp - yp) * np.float32(1.0 / 1.772)
+            dvp = (rp - yp) * np.float32(1.0 / 1.402)
+
+            bh, bw = al.shape
+            yy, xx = np.mgrid[0:bh, 0:bw].astype(np.float32)
+            nx = xx / max(bw - 1, 1)
+            ny = yy / max(bh - 1, 1)
+
+            # Organic multi-frequency 2D noise wave (upper-left -> lower-right)
+            noise = (
+                0.18 * np.sin(xx * 0.10 + yy * 0.09 + idx * 0.7) * np.cos(xx * 0.06 - yy * 0.14 + 1.3)
+                + 0.12 * np.sin(xx * 0.25 - yy * 0.19 + 2.1)
+                + 0.16 * rng.uniform(0.0, 1.0, size=(bh, bw)).astype(np.float32)
+            )
+            nz = al > 0.02
+            raw_t = 0.72 * nx + 0.28 * ny + noise
+            r_lo = float(raw_t[nz].min())
+            r_hi = float(raw_t[nz].max())
+            sweep_dur = dis_dur * 0.44
+            fade_edge = min(0.11, dis_dur * 0.09)
+            t_emit_map = np.clip((raw_t - r_lo) / max(r_hi - r_lo, 1e-6), 0.0, 1.0) * sweep_dur
+
+            py_idx, px_idx = np.nonzero(nz)
+            n_p = len(py_idx)
+            p_x0 = px_idx.astype(np.float32) + float(x0)
+            p_y0 = py_idx.astype(np.float32) + float(y0)
+            p_yp = yp[py_idx, px_idx].astype(np.float32)
+            p_dup = dup[py_idx, px_idx].astype(np.float32)
+            p_dvp = dvp[py_idx, px_idx].astype(np.float32)
+            p_al = al[py_idx, px_idx].astype(np.float32)
+            p_temit = t_emit_map[py_idx, px_idx].astype(np.float32)
+
+            # Compact gentle upper-left stardust drift scaled to dis_dur
+            rem_life_hi = max(0.35, dis_dur - sweep_dur)
+            rem_life_lo = max(0.25, rem_life_hi * 0.62)
+            p_life = rng.uniform(rem_life_lo, rem_life_hi, size=n_p).astype(np.float32)
+            p_vx = -rng.uniform(10.0, 32.0, size=n_p).astype(np.float32)
+            p_vy = -rng.uniform(3.0, 13.0, size=n_p).astype(np.float32)
+            p_ax = -rng.uniform(2.0, 9.0, size=n_p).astype(np.float32)
+            p_ay = -rng.uniform(1.0, 5.0, size=n_p).astype(np.float32)
+            p_sway_amp = rng.uniform(1.2, 4.5, size=n_p).astype(np.float32)
+            p_sway_freq = rng.uniform(2.2, 4.4, size=n_p).astype(np.float32)
+            p_phase = rng.uniform(0.0, 2.0 * np.pi, size=n_p).astype(np.float32)
+            p_twinkle_freq = rng.uniform(8.0, 15.0, size=n_p).astype(np.float32)
+
+            bright_ids = np.nonzero((p_yp > 140.0) & (p_al > 0.65))[0]
+            if len(bright_ids) > 120:
+                spark_ids = rng.choice(bright_ids, size=120, replace=False)
+            else:
+                spark_ids = bright_ids
+
+            self.lines.append({
+                "t_start": orig_s,
+                "t_dis_start": t_dis_start,
+                "t_end": t_end,
+                "dis_dur": dis_dur,
+                "sweep_dur": sweep_dur,
+                "fade_edge": fade_edge,
+                "x0": x0, "x1": x1, "y0": y0, "y1": y1,
+                "yp": yp, "dup": dup, "dvp": dvp, "al": al,
+                "t_emit_map": t_emit_map,
+                "p_x0": p_x0, "p_y0": p_y0,
+                "p_yp": p_yp, "p_dup": p_dup, "p_dvp": p_dvp, "p_al": p_al,
+                "p_temit": p_temit, "p_life": p_life,
+                "p_vx": p_vx, "p_vy": p_vy, "p_ax": p_ax, "p_ay": p_ay,
+                "p_sway_amp": p_sway_amp, "p_sway_freq": p_sway_freq,
+                "p_phase": p_phase, "p_twinkle_freq": p_twinkle_freq,
+                "spark_ids": spark_ids,
+            })
+
+        print(f"lyrics   : {len(self.lines)} lines loaded from {ass_path} "
+              f"(fade_in={fade_in_ms:.0f}ms, extend={extend_ms:.0f}ms, dissolve={dissolve_ms:.0f}ms, outer-glow)")
+
+    def composite_frame(self, n: int, out_buf: np.ndarray) -> None:
+        t = n / self.fps
+        for ln in self.lines:
+            if t < ln["t_start"] or t >= ln["t_end"]:
+                continue
+
+            x0, x1, y0, y1 = ln["x0"], ln["x1"], ln["y0"], ln["y1"]
+
+            # Phase 1 & 2: fade-in or intact hold
+            if t < ln["t_dis_start"]:
+                w = min(1.0, (t - ln["t_start"]) / max(self.fade_in_s, 1e-6))
+                if w <= 1e-4:
+                    continue
+                sub = out_buf[:, y0:y1, x0:x1]
+                a = ln["al"] * np.float32(w)
+                ia = 1.0 - a
+                sub[0] = sub[0] * ia + ln["yp"] * np.float32(w)
+                sub[1] = 128.0 + (sub[1] - 128.0) * ia + ln["dup"] * np.float32(w)
+                sub[2] = 128.0 + (sub[2] - 128.0) * ia + ln["dvp"] * np.float32(w)
+                continue
+
+            # Phase 3: pixel-level stardust dissolve
+            t_rel = t - ln["t_dis_start"]
+            fade_edge = ln["fade_edge"]
+
+            # 3a. Remaining intact pixels
+            if t_rel < ln["sweep_dur"] + fade_edge:
+                keep = np.clip(1.0 - (t_rel - ln["t_emit_map"]) / fade_edge, 0.0, 1.0).astype(np.float32)
+                if keep.max() > 1e-4:
+                    sub = out_buf[:, y0:y1, x0:x1]
+                    a = ln["al"] * keep
+                    ia = 1.0 - a
+                    sub[0] = sub[0] * ia + ln["yp"] * keep
+                    sub[1] = 128.0 + (sub[1] - 128.0) * ia + ln["dup"] * keep
+                    sub[2] = 128.0 + (sub[2] - 128.0) * ia + ln["dvp"] * keep
+
+            # 3b. Released stardust particles
+            dt = t_rel - ln["p_temit"]
+            alive = (dt > 0.0) & (dt < ln["p_life"])
+            if not alive.any():
+                continue
+
+            idx = np.nonzero(alive)[0]
+            dt_a = dt[idx]
+            u = dt_a / ln["p_life"][idx]
+
+            sway = ln["p_sway_amp"][idx] * np.sin(dt_a * ln["p_sway_freq"][idx] + ln["p_phase"][idx])
+            px = ln["p_x0"][idx] + ln["p_vx"][idx] * dt_a + 0.5 * ln["p_ax"][idx] * dt_a * dt_a + sway * 0.65
+            py = ln["p_y0"][idx] + ln["p_vy"][idx] * dt_a + 0.5 * ln["p_ay"][idx] * dt_a * dt_a - sway * 0.35
+
+            fade_in = np.clip(dt_a / fade_edge, 0.0, 1.0)
+            fade_out = np.power(np.clip(1.0 - u, 0.0, 1.0), 1.65)
+            twinkle = 0.84 + 0.16 * np.sin(dt_a * ln["p_twinkle_freq"][idx] + ln["p_phase"][idx])
+            w_vis = (fade_in * fade_out * twinkle).astype(np.float32)
+
+            inb = (px >= 1.0) & (px < W0 - 2.0) & (py >= 1.0) & (py < H0 - 2.0) & (w_vis > 1e-4)
+            if not inb.any():
+                continue
+
+            px = px[inb]
+            py = py[inb]
+            w_vis = w_vis[inb]
+            sel = idx[inb]
+
+            boost = 1.0 + 0.25 * np.sin(np.clip(u[inb], 0.0, 1.0) * np.pi)
+            p_y = ln["p_yp"][sel] * w_vis * boost
+            p_du = ln["p_dup"][sel] * w_vis * boost
+            p_dv = ln["p_dvp"][sel] * w_vis * boost
+            p_a = ln["p_al"][sel] * w_vis
+
+            x0_i = np.floor(px).astype(np.int32)
+            y0_i = np.floor(py).astype(np.int32)
+            fx = (px - x0_i).astype(np.float32)
+            fy = (py - y0_i).astype(np.float32)
+
+            bx0 = max(0, int(x0_i.min()) - 2)
+            bx1 = min(W0, int(x0_i.max()) + 4)
+            by0 = max(0, int(y0_i.min()) - 2)
+            by1 = min(H0, int(y0_i.max()) + 4)
+            bw = bx1 - bx0
+            bh = by1 - by0
+            lx = x0_i - bx0
+            ly = y0_i - by0
+
+            acc = np.zeros((4, bh, bw), dtype=np.float32)
+            for dy_o, wy in ((0, 1.0 - fy), (1, fy)):
+                for dx_o, wx in ((0, 1.0 - fx), (1, fx)):
+                    wt = wx * wy
+                    np.add.at(acc[0], (ly + dy_o, lx + dx_o), p_y * wt)
+                    np.add.at(acc[1], (ly + dy_o, lx + dx_o), p_du * wt)
+                    np.add.at(acc[2], (ly + dy_o, lx + dx_o), p_dv * wt)
+                    np.add.at(acc[3], (ly + dy_o, lx + dx_o), p_a * wt)
+
+            spark_ids = ln["spark_ids"]
+            if len(spark_ids):
+                dt_s = t_rel - ln["p_temit"][spark_ids]
+                s_alive = (dt_s > 0.0) & (dt_s < ln["p_life"][spark_ids])
+                if s_alive.any():
+                    s_idx = spark_ids[s_alive]
+                    dt_sa = dt_s[s_alive]
+                    u_s = dt_sa / ln["p_life"][s_idx]
+                    sway_s = ln["p_sway_amp"][s_idx] * np.sin(dt_sa * ln["p_sway_freq"][s_idx] + ln["p_phase"][s_idx])
+                    sx = np.rint(ln["p_x0"][s_idx] + ln["p_vx"][s_idx] * dt_sa + 0.5 * ln["p_ax"][s_idx] * dt_sa * dt_sa + sway_s * 0.65).astype(np.int32)
+                    sy = np.rint(ln["p_y0"][s_idx] + ln["p_vy"][s_idx] * dt_sa + 0.5 * ln["p_ay"][s_idx] * dt_sa * dt_sa - sway_s * 0.35).astype(np.int32)
+                    s_vis = (np.clip(dt_sa / fade_edge, 0.0, 1.0)
+                             * np.power(np.clip(1.0 - u_s, 0.0, 1.0), 1.4)
+                             * (0.75 + 0.25 * np.sin(dt_sa * 16.0 + ln["p_phase"][s_idx]))).astype(np.float32)
+                    s_in = (sx >= bx0 + 1) & (sx < bx1 - 1) & (sy >= by0 + 1) & (sy < by1 - 1) & (s_vis > 0.02)
+                    if s_in.any():
+                        lsx = sx[s_in] - bx0
+                        lsy = sy[s_in] - by0
+                        sv = s_vis[s_in]
+                        for oy, ox, k in (
+                            (0, 0, 0.42),
+                            (-1, 0, 0.20), (1, 0, 0.20), (0, -1, 0.20), (0, 1, 0.20),
+                            (-1, -1, 0.09), (-1, 1, 0.09), (1, -1, 0.09), (1, 1, 0.09),
+                        ):
+                            np.add.at(acc[0], (lsy + oy, lsx + ox), 205.0 * sv * k)
+                            np.add.at(acc[1], (lsy + oy, lsx + ox), 34.0 * sv * k)
+                            np.add.at(acc[2], (lsy + oy, lsx + ox), -16.0 * sv * k)
+                            np.add.at(acc[3], (lsy + oy, lsx + ox), 0.72 * sv * k)
+
+            a_eff = np.clip(acc[3], 0.0, 1.0)
+            scale_norm = np.where(acc[3] > 1.0, 1.0 / np.maximum(acc[3], 1e-6), 1.0)
+            ia = 1.0 - a_eff
+            sub = out_buf[:, by0:by1, bx0:bx1]
+            sub[0] = sub[0] * ia + acc[0] * scale_norm
+            sub[1] = 128.0 + (sub[1] - 128.0) * ia + acc[1] * scale_norm
+            sub[2] = 128.0 + (sub[2] - 128.0) * ia + acc[2] * scale_norm
+
+
 def main():
     ap = argparse.ArgumentParser(description="Single-pass float32 renderer for ending_iwasawa")
     ap.add_argument("--image", default=resolve_default_staffroll(),
@@ -550,6 +906,31 @@ def main():
                     help="Hardcoded 1x Y-range (y0,y1) of '游戏设计 / 麻枝 准' in staffroll PNG")
     ap.add_argument("--maeda-trigger-y", type=float, default=140.0,
                     help="Screen Y row (px from top) where Maeda Jun dissolve begins (default: 140 -> sweeps across top 5/6 mark y=120)")
+    ap.add_argument("--lyrics-ass", default=os.path.join(HERE, "cn_ef_sr_iw00_orig.ass"),
+                    help="Optional clean ASS file to render lyrics with pixel-level stardust dissolve directly in float32 YUV")
+    ap.add_argument("--no-lyrics", action="store_true",
+                    help="Disable built-in pixel-dissolve lyrics rendering")
+    ap.add_argument("--lyrics-fade-in-ms", type=float, default=300.0,
+                    help="Duration of lyric fade-in in ms (default: 300)")
+    ap.add_argument("--lyrics-extend-ms", type=float, default=1200.0,
+                    help="Max end-time extension into trailing silence in ms without overlapping next line (default: 1200)")
+    ap.add_argument("--lyrics-dissolve-ms", type=float, default=1500.0,
+                    help="Duration of lyric pixel-dissolve fade-out in ms (default: 1500)")
+    ap.add_argument("--codec", choices=("auto", "h264", "ffv1"), default="auto",
+                    help="Output video codec: auto (h264 for .mp4, ffv1 for .mkv), h264, or ffv1")
+    ap.add_argument("--bgm", default=None,
+                    help="Optional BGM audio file (e.g. Hajimari.ogg) to mux as AAC-LC")
+    ap.add_argument("--crf", type=float, default=13.0,
+                    help="x264 CRF quality when outputting H.264 (default: 13.0)")
+    ap.add_argument("--preset", default="slow",
+                    help="x264 preset when outputting H.264 (default: slow)")
+    ap.add_argument("--pix-fmt", default="yuv444p",
+                    choices=("yuv444p", "yuv444p10le", "yuv420p10le", "yuv420p"),
+                    help="H.264 output pixel format (default: yuv444p)")
+    ap.add_argument("--gop", type=int, default=0,
+                    help="H.264 max keyframe interval (0 = auto 2 seconds)")
+    ap.add_argument("--audio-bitrate", default="256k",
+                    help="AAC-LC audio bitrate when --bgm is provided (default: 256k)")
     a = ap.parse_args()
     if a.no_dither:
         a.dither = "none"
@@ -642,7 +1023,16 @@ def main():
             start_f=start_f,
         )
 
-    # 3. Verify output path is writable before starting
+    # 2c. Optional pixel-dissolve lyrics overlay (renders directly in float32 YUV)
+    lyrics_fx: LyricsDissolveOverlay | None = None
+    if (not a.no_lyrics) and a.lyrics_ass and os.path.exists(a.lyrics_ass):
+        lyrics_fx = LyricsDissolveOverlay(
+            ass_path=a.lyrics_ass,
+            fps=fps,
+            fade_in_ms=a.lyrics_fade_in_ms,
+            dissolve_ms=a.lyrics_dissolve_ms,
+            extend_ms=a.lyrics_extend_ms,
+        )
     out_abs = os.path.abspath(a.out)
     outdir = os.path.dirname(out_abs) or "."
     os.makedirs(outdir, exist_ok=True)
@@ -655,17 +1045,79 @@ def main():
         sys.exit(f"[ERROR] Cannot write output file:\n  {out_abs}\n  {e}\n"
                  f"  -> Close it in any media player / Aegisub, or pass --out <other.mkv>.")
 
-    # 4. Launch FFmpeg FFV1 lossless encoder
+    # 4. Launch FFmpeg encoder (direct HQ H.264 + AAC MP4 or lossless FFV1 MKV)
+    frame_begin = max(0, a.start_frame)
+    frame_end = a.end_frame if a.end_frame > 0 else (a.limit if a.limit > 0 else n_total)
+    frame_end = min(frame_end, n_total)
+    total_frames = frame_end - frame_begin
+    vid_dur = total_frames / float(fps)
+    start_sec = frame_begin / float(fps)
+
+    use_h264 = (a.codec == "h264") or (a.codec == "auto" and out_abs.lower().endswith(".mp4"))
+    bgm_abs = os.path.abspath(a.bgm) if a.bgm else None
+    if bgm_abs and not os.path.exists(bgm_abs):
+        sys.exit(f"[ERROR] BGM audio not found: {bgm_abs}")
+
     enc_log = os.path.join(HERE, "last_render_encode.log")
     fenc = open(enc_log, "wb")
     cmd = [
         FFMPEG, "-v", "error", "-y",
         "-f", "rawvideo", "-pix_fmt", "yuv444p", "-s", f"{W0}x{H0}", "-r", str(fps), "-i", "-",
-        "-c:v", "ffv1", "-level", "3", "-g", "1", "-slices", "16", "-slicecrc", "1",
-        "-pix_fmt", "yuv444p", out_abs,
     ]
-    print(f"output   : {out_abs}")
-    print(f"encoder  : FFV1 level 3 (-g 1, -slices 16, yuv444p, {fps} fps, {n_total} frames, dither={a.dither})")
+    if bgm_abs:
+        if start_sec > 0.0:
+            cmd += ["-ss", f"{start_sec:.6f}"]
+        cmd += ["-i", bgm_abs]
+
+    cmd += ["-map", "0:v:0"]
+    if bgm_abs:
+        cmd += ["-map", "1:a:0"]
+
+    if use_h264:
+        gop = a.gop if a.gop > 0 else max(30, int(round(fps * 2.0)))
+        vf_str = (
+            "setparams=range=full:colorspace=bt470bg:color_primaries=bt709:color_trc=bt709,"
+            "zscale=matrix=709:range=limited:dither=error_diffusion,"
+            f"format={a.pix_fmt}"
+        )
+        x264_params = "aq-mode=3:aq-strength=0.9:deblock=-1,-1:chroma-qp-offset=-2:bframes=6:ref=5"
+        cmd += [
+            "-vf", vf_str,
+            "-c:v", "libx264",
+            "-crf", f"{a.crf:g}",
+            "-preset", a.preset,
+            "-g", str(gop),
+            "-pix_fmt", a.pix_fmt,
+            "-x264-params", x264_params,
+            "-color_range", "tv",
+            "-colorspace", "bt709",
+            "-color_primaries", "bt709",
+            "-color_trc", "bt709",
+        ]
+        if bgm_abs:
+            af_str = f"apad=whole_dur={vid_dur:.6f},atrim=0:{vid_dur:.6f}"
+            cmd += ["-af", af_str, "-c:a", "aac", "-b:a", a.audio_bitrate, "-ar", "44100", "-ac", "2"]
+        else:
+            cmd += ["-an"]
+        if out_abs.lower().endswith(".mp4"):
+            cmd += ["-movflags", "+faststart"]
+        cmd.append(out_abs)
+        print(f"output   : {out_abs}")
+        print(f"encoder  : libx264 ({a.pix_fmt}, CRF={a.crf:g}, preset={a.preset}, g={gop}, BT.709 limited, {fps} fps, {total_frames} frames)")
+        print(f"audio    : {f'AAC-LC {a.audio_bitrate} from {bgm_abs} (aligned to {vid_dur:.3f} s)' if bgm_abs else 'none'}")
+    else:
+        cmd += [
+            "-c:v", "ffv1", "-level", "3", "-g", "1", "-slices", "16", "-slicecrc", "1",
+            "-pix_fmt", "yuv444p",
+        ]
+        if bgm_abs:
+            cmd += ["-c:a", "copy"]
+        else:
+            cmd += ["-an"]
+        cmd.append(out_abs)
+        print(f"output   : {out_abs}")
+        print(f"encoder  : FFV1 level 3 (-g 1, -slices 16, yuv444p, {fps} fps, {total_frames} frames, dither={a.dither})")
+
     enc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=fenc, bufsize=10 ** 8)
 
     def fail_encoder(msg: str):
@@ -709,10 +1161,6 @@ def main():
             + rng.uniform(-0.375, 0.375, (DITHER_PERIOD, 3, H0, W0)).astype(np.float32)
         )
 
-    frame_begin = max(0, a.start_frame)
-    frame_end = a.end_frame if a.end_frame > 0 else (a.limit if a.limit > 0 else n_total)
-    frame_end = min(frame_end, n_total)
-    total_frames = frame_end - frame_begin
     frozen_tail_bytes: bytes | None = None
     out_buf = np.empty((3, H0, W0), dtype=np.float32)
     t_render = time.time()
@@ -737,8 +1185,8 @@ def main():
             top_1x = H0 - d_1x
             has_roll = (d_1x > 0.0) and (top_1x + IH1 > 0.0)
 
-        # Pure black frame with no staffroll
-        if n >= n_black and not has_roll:
+        # Pure black frame with no staffroll and no lyrics
+        if n >= n_black and not has_roll and lyrics_fx is None:
             try:
                 enc.stdin.write(black_bytes)
             except (BrokenPipeError, OSError):
@@ -782,10 +1230,17 @@ def main():
                 out_buf[1, :, x_lo:x_hi] = 128.0 + du_p
                 out_buf[2, :, x_lo:x_hi] = 128.0 + dv_p
         else:
-            out_buf[:] = bg
+            if is_sky:
+                out_buf[:] = bg
+            else:
+                out_buf[0] = 0.0
+                out_buf[1] = 128.0
+                out_buf[2] = 128.0
 
         if maeda_fx is not None and maeda_fx.is_particles_alive(n):
             maeda_fx.composite_particles(n, out_buf)
+        if lyrics_fx is not None:
+            lyrics_fx.composite_frame(n, out_buf)
 
         # 3. Single final quantization to uint8 (with low-entropy sky dithering on active sky only)
         if is_sky and bayer4_shifts is not None:
