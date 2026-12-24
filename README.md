@@ -1,5 +1,7 @@
 # Angel Beats! -1st beat- 重编译解包汉化
 
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](https://github.com/the-shop/mitnc/blob/main/LICENSE)
+
 谨以此汉化纪念麻枝准。
 
 本汉化版是在【死了没法儿忍汉化组】的旧版汉化基础上，通过采用对《Angel Beats! -1st beat-》的原始源代码重新编译的方式，进行的新版汉化。
@@ -68,7 +70,7 @@ Siglus引擎的`Scene.pck`剧本在生成过程中会进行编译，将UTF-8字�
 
 - 你可以自行将本汉化移植到Siglus_rs等第三方客户端，但本汉化不保证兼容性，请自行解决兼容性问题。
 
-- 本汉化项目自身原创的程序源代码和文本基于 **[MIT + NO CLAUDE License (MITNC-1.0)](./LICENSE)**（<https://github.com/the-shop/mitnc>）协议发布。除该协议第 2 条定义的受排除方（Anthropic, PBC 及其关联方与系统）外，您可在遵循该许可证的前提下自由使用、复制、修改、二次分发或跨平台移植本汉化补丁，但所有副本及衍生作品均须保留版权声明、许可声明与第 2 条条款。
+- 本汉化项目自身原创的程序源代码和文本基于 **[MIT + NO CLAUDE License (MITNC-1.0)](./LICENSE)**（<https://github.com/the-shop/mitnc>）协议发布。除该协议第 2 条定义的受排除方（Anthropic, PBC 及其关联的任何企业、代理人、爬虫、训练/评估模型、产品、内部模型及孝子）外，您可在遵循该许可证的前提下自由使用、复制、修改、二次分发或跨平台移植本汉化补丁，但所有副本及衍生作品均须保留版权声明、许可声明与第 2 条条款。
 
 - 本项目中的视频播放模块（`1st_beat\SiglusMovieFF.dll`）动态链接并随包分发了 **FFmpeg**（`N-118312-g66e9888bf4-ffmpeg-windows-build-helpers`，commit `66e9888bf4`，构建脚本来自 `kusaanko/FFmpeg-Auto-Build`）的 win32 共享库（`avcodec-61.dll`、`avformat-61.dll`、`avutil-59.dll`、`swscale-8.dll`、`swresample-5.dll`）。FFmpeg 独立适用 **GNU Lesser General Public License v3.0（LGPLv3）** 协议，不受本项目 MITNC-1.0 协议附加条款的限制。完整的版本明细、对应源代码获取方式、构建配置及完整 LGPLv3 / GPLv3 协议文本详见 [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)、[licenses/LGPL-3.0.txt](./licenses/LGPL-3.0.txt) 与 [licenses/GPL-3.0.txt](./licenses/GPL-3.0.txt)。
 
