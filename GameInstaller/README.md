@@ -5,10 +5,11 @@
 ## 1. 技术方案
 
 - **安装向导本体（`stub.exe`）与卸载程序本体（`uninstaller.exe`）**：均基于原生 Win32 C++17（MSVC 32 位，静态链接 `/MT`），零外部运行时依赖，兼容 Windows 7 / 8 / 10 / 11，支持高 DPI（`PerMonitorV2`）、ComCtl32 v6 视觉样式以及 UAC 管理员提权（支持向 `C:\Program Files (x86)\...` 等受保护目录安装与卸载）。
-- **单文件自解压封包（ABPK v1）**：由 `pack.py` 将仓库 `binary\` 目录下的全部汉化补丁文件连同 `build\uninstaller.exe`（以 `Uninstall_CHS.exe` 注入）封包并追加到 `stub.exe` 末尾，生成单个可执行安装包 `dist\AngelBeats_1st_beat_CHS_Setup.exe`。
+- **单文件自解压封包（ABPK v2）**：由 `pack.py` 将仓库 `binary\` 目录下的全部汉化补丁文件连同 `build\uninstaller.exe`（以 `Uninstall_CHS.exe` 注入）封包并追加到 `stub.exe` 末尾，生成单个可执行安装包 `dist\AngelBeats_1st_beat_CHS_Setup.exe`。
   - 对 `.mp3` / `.mp4` / `.png` / `.jpg` / `.omv` 等已压缩媒体文件采用 **Store**（直存），避免重复压缩耗时；
   - 对 `.exe` / `.dll` / `.ttf` / `.g00` / `.recompile` / 文本等文件采用 **RFC 1951 Raw Deflate** 压缩（若压缩后体积未小于原始大小的 98% 则自动回退为 Store）；
-  - 安装时直接从自身 EXE 尾部流式解压到目标游戏目录，不占用临时目录双倍磁盘空间，并逐文件校验 IEEE CRC32。
+  - 除用于启动阶段校验原版目录的资源清单 `1st_beat/SiglusMovieFF.resources.txt` 外，所有补丁文件在压缩后均使用原版游戏 `1st_beat\bgm\Treasure.ogg` 的 **SHA-256 哈希** 作为主密钥进行 **AES-256-CTR** 加密（每文件派生独立 128 位初始计数器），并通过 Windows 内置 CNG（`bcrypt.dll`）实现零第三方依赖加解密；
+  - 安装时直接从自身 EXE 尾部流式解密并解压到目标游戏目录，不占用临时目录双倍磁盘空间，并逐文件校验 IEEE CRC32。
 
 ## 2. 安装向导步骤
 
@@ -58,7 +59,8 @@ GameInstaller/
 │  ├─ main.cpp               # 安装程序 Win32 6 步向导界面、消息调度、调试文件备份与清单写入
 │  ├─ uninstaller.cpp        # 卸载程序 Win32 3 步向导界面（确认/删除流程/结束）、安全清理与自删除
 │  ├─ uninstall_manifest.h/.cpp # ABUN v1 卸载清单尾标读写与 Windows 卸载注册表管理
-│  ├─ archive.h / .cpp       # ABPK v1 尾挂归档解析与流式释放（含 CRC32 校验）
+│  ├─ archive.h / .cpp       # ABPK v2 尾挂归档解析、原版音频密钥校验与流式解密释放（含 CRC32 校验）
+│  ├─ crypto.h / .cpp        # 基于 Windows CNG (bcrypt.dll) 的 SHA-256 与流式 AES-256-CTR 加解密
 │  ├─ inflate.h / .cpp       # 零依赖 RFC 1951 Raw Deflate 流式解压器与 CRC32 实现
 │  ├─ scanner.h / .cpp       # 3178 项资源清单校验、手动路径防呆、全盘多线程扫描、SiglusDebugger3.dll 备份重命名
 │  ├─ shortcut.h / .cpp      # COM IShellLinkW 桌面 / 开始菜单（含卸载）快捷方式创建
@@ -71,7 +73,7 @@ GameInstaller/
 └─ dist/                     # (已加入 .gitignore) 最终生成的单文件安装包
 ```
 
-## 4. ABPK v1 自解压封包格式
+## 4. ABPK v2 自解压加密封包格式
 
 最终安装包由四段顺序拼接而成：
 
@@ -79,16 +81,17 @@ GameInstaller/
 +--------------------------------------------------+
 | stub.exe (原生 Win32 PE 可执行文件)               |  [0 .. payloadOffset)
 +--------------------------------------------------+
-| 文件数据流 (逐文件 STORE 或 Raw DEFLATE)          |  [payloadOffset .. indexOffset)
+| 文件数据流 (逐文件 STORE/DEFLATE + AES-256-CTR)   |  [payloadOffset .. indexOffset)
 +--------------------------------------------------+
 | 目录索引表 (fileCount 条 Record + UTF-8 相对路径) |  [indexOffset .. indexOffset + indexSize)
 +--------------------------------------------------+
-| AbpkFooter (56 字节定长尾标，小端序)              |  [fileSize - 56 .. fileSize)
+| AbpkFooter (72 字节定长尾标，小端序)              |  [fileSize - 72 .. fileSize)
 +--------------------------------------------------+
 ```
 
-- **AbpkFooter（56 字节，`<8sIIQQQQII`）**：`magic ("AB1STPK1")`、`version (1)`、`fileCount`、`payloadOffset`、`indexOffset`、`indexSize`、`totalRawBytes`、`indexCrc32`、`reserved (0)`。
-- **AbpkIndexRecord（32 字节，`<QQQIHH`）+ 路径字节**：`dataOffset`（相对 `payloadOffset`）、`compSize`、`rawSize`、`crc32`、`method (0=STORE, 1=DEFLATE)`、`pathLen`、`utf8Path[pathLen]`。
+- **AbpkFooter（72 字节，`<8sIIQQQQII16s`）**：`magic ("AB1STPK2")`、`version (2)`、`fileCount`、`payloadOffset`、`indexOffset`、`indexSize`、`totalRawBytes`、`indexCrc32`、`flags (bit 0 = encrypted)`、`keyVerify[16]`（`SHA256("ABPK2-KEY-VERIFY\0" || masterKey)[:16]`）。
+- **AbpkIndexRecord（32 字节，`<QQQIHH`）+ 路径字节**：`dataOffset`（相对 `payloadOffset`）、`compSize`、`rawSize`、`crc32`、`method`（低 8 位 `0=STORE, 1=DEFLATE`，位 `0x0100` 表示已使用 AES-256-CTR 加密）、`pathLen`、`utf8Path[pathLen]`。
+- **密钥与每文件 IV 派生**：`masterKey = SHA256(1st_beat\bgm\Treasure.ogg)`；第 `i` 个加密条目的 128 位初始计数器为 `SHA256("ABPK2-ENTRY-IV\0" || masterKey || uint32_le(i) || utf8Path)[:16]`（前 8 字节为固定 nonce，后 8 字节为小端 64 位递增块计数器）。
 
 ## 5. 构建与打包方法
 
@@ -126,7 +129,7 @@ GameInstaller\dist\AngelBeats_1st_beat_CHS_Setup.exe
 python GameInstaller\pack.py
 ```
 
-`pack.py` 支持自定义参数：`--stub`、`--uninstaller`、`--binary`、`--output`、`--level`（Deflate 压缩等级 1–9，默认 6）。
+`pack.py` 支持自定义参数：`--stub`、`--uninstaller`、`--binary`、`--key-file`（默认读取 `..\binary\1st_beat\bgm\Treasure.ogg`）、`--output`、`--level`（Deflate 压缩等级 1–9，默认 6）。
 
 ## 6. 许可协议
 
@@ -134,6 +137,10 @@ python GameInstaller\pack.py
 
 ## 7. 修改记录
 
+- **2026-12-26**：
+  1. 升级封包格式为 **ABPK v2**，基于原版游戏 `1st_beat\bgm\Treasure.ogg` 的 SHA-256 哈希对补丁载荷进行 **AES-256-CTR** 加密（零第三方依赖，C++ 端与 Python `pack.py` 均直接调用 Windows 内置 CNG `bcrypt.dll`），防止绕开安装流程直接从 EXE 尾标解包或使用 0 字节空文件伪造原版目录提取补丁：
+     - 除用于目录扫描/校验的 `1st_beat/SiglusMovieFF.resources.txt` 外，全部补丁文件均在压缩后按独立每文件 IV 进行 AES-256-CTR 加密；
+     - 尾标中仅保存 `keyVerify` 校验摘要（不存储主密钥），在自动搜索结果过滤、手动选择实时校验、开始安装前及 `--self-test-extract` 入口均校验 `1st_beat\bgm\Treasure.ogg` 内容哈希并动态派生解密密钥。
 - **2026-12-23**：
   1. 加强原版游戏目录完整性强制校验：未选择包含完整原版《Angel Beats! -1st beat-》游戏（全部 3178 项原版资源）的文件夹时，无法释放安装包内汉化补丁文件：
      - 手动选择模式下，所选目录不完整或缺失 `1st_beat` 时显示错误提示并禁用「开始安装 >」按钮，移除原先允许弹窗确认后强行安装的绕过分支；

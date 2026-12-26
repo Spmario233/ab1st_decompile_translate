@@ -169,6 +169,7 @@ struct AppState {
     bool manualAdjustedFromInner = false;
     bool suppressEditChange = false;
     VerifyResult manualVerify;
+    bool manualKeyOk = false;
     VerifyTone manualVerifyTone = VerifyTone::Neutral;
 
     // Installation state
@@ -270,6 +271,7 @@ std::wstring FormatMB(uint64_t bytes) {
 std::wstring LoadLicenseTextFromResource(HINSTANCE hInst) {
     std::wstring header =
         L"《Angel Beats! -1st beat-》简体中文重编译汉化补丁\r\n"
+        L"【在安装汉化补丁前，请确保您已经通过合法方式取得原版游戏本体！】\r\n"
         L"本项目自身原创的程序与文本基于 MIT + NO CLAUDE License（MITNC-1.0）协议发布。\r\n除协议第二条定义的受排除方外，您可在遵循该许可证的前提下自由使用、修改与二次分发。\r\n（https://github.com/the-shop/mitnc）\r\n"
         L"\r\n"
         L"【第三方组件声明：FFmpeg / GNU LGPLv3】\r\n"
@@ -354,18 +356,28 @@ void RefreshManualDirStatus(bool applyFoolproofRewrite) {
 
     if (norm.empty()) {
         g_app.manualVerify = VerifyResult{};
+        g_app.manualKeyOk = false;
         g_app.manualVerifyTone = VerifyTone::Neutral;
         SetWindowTextW(g_app.hManVerify, L"请点击“浏览...”选择原版游戏所在的文件夹。");
     } else {
         g_app.manualVerify = VerifyGameDir(norm, g_app.manifest);
+        g_app.manualKeyOk = false;
         if (!g_app.manualVerify.dirExists) {
             g_app.manualVerifyTone = VerifyTone::Error;
             SetWindowTextW(g_app.hManVerify, L"× 指定的文件夹不存在，请重新选择。");
         } else if (g_app.manualVerify.isComplete()) {
-            g_app.manualVerifyTone = VerifyTone::Ok;
-            std::wstring okText = L"✓ 已验证为完整的原版游戏目录（全部 " +
-                                  std::to_wstring(g_app.manualVerify.totalExpected) + L" 项原版资源完整）。";
-            SetWindowTextW(g_app.hManVerify, okText.c_str());
+            std::wstring keyErr;
+            if (g_app.archive.checkKeyForGameDir(norm, keyErr)) {
+                g_app.manualKeyOk = true;
+                g_app.manualVerifyTone = VerifyTone::Ok;
+                std::wstring okText = L"✓ 已验证为完整的原版游戏目录（全部 " +
+                                      std::to_wstring(g_app.manualVerify.totalExpected) +
+                                      L" 项原版资源完整，核心文件校验通过）。";
+                SetWindowTextW(g_app.hManVerify, okText.c_str());
+            } else {
+                g_app.manualVerifyTone = VerifyTone::Error;
+                SetWindowTextW(g_app.hManVerify, (L"× " + keyErr).c_str());
+            }
         } else if (!g_app.manualVerify.has1stBeatDir) {
             g_app.manualVerifyTone = VerifyTone::Error;
             SetWindowTextW(g_app.hManVerify,
@@ -439,6 +451,10 @@ void StartAutoScan() {
             g_app.manifest,
             g_app.scanCancel,
             [hwnd](const std::wstring& foundDir) {
+                std::wstring keyErr;
+                if (!g_app.archive.checkKeyForGameDir(foundDir, keyErr)) {
+                    return;
+                }
                 auto* payload = new std::wstring(foundDir);
                 PostMessageW(hwnd, WM_APP_SCAN_FOUND, 0, reinterpret_cast<LPARAM>(payload));
             },
@@ -599,10 +615,12 @@ void StartExtraction() {
     if (g_app.extractThread.joinable()) g_app.extractThread.join();
 
     VerifyResult preCheck = VerifyGameDir(g_app.finalTargetDir, g_app.manifest);
-    if (!preCheck.isComplete()) {
-        MessageBoxW(g_app.hWnd,
-                    L"所选目录不包含完整的原版《Angel Beats! -1st beat-》游戏文件，已阻止释放汉化补丁。",
-                    kAppTitle, MB_OK | MB_ICONERROR);
+    std::wstring keyErr;
+    if (!preCheck.isComplete() || !g_app.archive.verifyAndSetKeyFromGameDir(g_app.finalTargetDir, keyErr)) {
+        std::wstring msg = !preCheck.isComplete()
+            ? L"所选目录不包含完整的原版《Angel Beats! -1st beat-》游戏文件，已阻止释放汉化补丁。"
+            : (keyErr + L"\n\n已阻止释放汉化补丁。");
+        MessageBoxW(g_app.hWnd, msg.c_str(), kAppTitle, MB_OK | MB_ICONERROR);
         SwitchPage(PAGE_SELECT_DIR);
         return;
     }
@@ -721,7 +739,7 @@ void UpdateNavigationButtons() {
             if (g_app.modeAutoSearch) {
                 canNext = !g_app.autoSelectedDir.empty();
             } else {
-                canNext = !g_app.manualDir.empty() && g_app.manualVerify.isComplete();
+                canNext = !g_app.manualDir.empty() && g_app.manualVerify.isComplete() && g_app.manualKeyOk;
             }
         }
         EnableWindow(g_app.hBtnNext, canNext ? TRUE : FALSE);
@@ -821,6 +839,15 @@ void HandleNextClick() {
             }
             msg += L"\n必须选择包含完整原版游戏的文件夹，否则无法释放汉化补丁文件。请重新选择正确的原版游戏目录。";
             MessageBoxW(g_app.hWnd, msg.c_str(), L"原版游戏目录校验失败",
+                        MB_OK | MB_ICONERROR);
+            return;
+        }
+
+        std::wstring keyErr;
+        if (!g_app.archive.verifyAndSetKeyFromGameDir(chosen, keyErr)) {
+            std::wstring msg = L"检测到所选目录：\n" + chosen + L"\n\n" + keyErr +
+                               L"\n\n请确认选择的是完整、未损坏的原版《Angel Beats! -1st beat-》游戏目录。";
+            MessageBoxW(g_app.hWnd, msg.c_str(), L"原版游戏核心文件校验失败",
                         MB_OK | MB_ICONERROR);
             return;
         }
@@ -1690,7 +1717,12 @@ int TryRunSelfTest(const std::wstring& exePath, int argc, wchar_t** argv) {
         ScanForGameDirs(
             g_app.manifest,
             cancel,
-            [&](const std::wstring& dir) { found.push_back(dir); },
+            [&](const std::wstring& dir) {
+                std::wstring keyErr;
+                if (g_app.archive.checkKeyForGameDir(dir, keyErr)) {
+                    found.push_back(dir);
+                }
+            },
             nullptr);
 
         if (argc >= 3) {
@@ -1712,6 +1744,9 @@ int TryRunSelfTest(const std::wstring& exePath, int argc, wchar_t** argv) {
         VerifyResult vr = VerifyGameDir(target, g_app.manifest);
         if (!vr.isComplete()) {
             return 8;
+        }
+        if (!g_app.archive.verifyAndSetKeyFromGameDir(target, err)) {
+            return 9;
         }
         bool backupDebugger = false;
         for (int i = 3; i < argc; ++i) {

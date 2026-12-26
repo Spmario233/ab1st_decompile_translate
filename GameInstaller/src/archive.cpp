@@ -2,6 +2,7 @@
 #include <windows.h>
 
 #include "archive.h"
+#include "crypto.h"
 #include "inflate.h"
 
 #include <algorithm>
@@ -13,15 +14,16 @@ namespace {
 
 #pragma pack(push, 1)
 struct AbpkFooter {
-    char magic[8];           // "AB1STPK1"
-    uint32_t version;        // 1
+    char magic[8];           // "AB1STPK2"
+    uint32_t version;        // 2
     uint32_t fileCount;
     uint64_t payloadOffset;
     uint64_t indexOffset;
     uint64_t indexSize;
     uint64_t totalRawBytes;
     uint32_t indexCrc32;
-    uint32_t reserved;
+    uint32_t flags;          // bit 0: encrypted payload
+    uint8_t keyVerify[16];   // SHA256("ABPK2-KEY-VERIFY\0" || masterKey)[0..15]
 };
 
 struct AbpkIndexRecord {
@@ -34,10 +36,11 @@ struct AbpkIndexRecord {
 };
 #pragma pack(pop)
 
-static_assert(sizeof(AbpkFooter) == 56, "AbpkFooter must be 56 bytes");
+static_assert(sizeof(AbpkFooter) == 72, "AbpkFooter must be 72 bytes");
 static_assert(sizeof(AbpkIndexRecord) == 32, "AbpkIndexRecord must be 32 bytes");
 
-constexpr char kAbpkMagic[8] = {'A', 'B', '1', 'S', 'T', 'P', 'K', '1'};
+constexpr char kAbpkMagic[8] = {'A', 'B', '1', 'S', 'T', 'P', 'K', '2'};
+constexpr wchar_t kKeyRelPath[] = L"1st_beat\\bgm\\Treasure.ogg";
 
 bool SeekAbs(HANDLE h, uint64_t offset) {
     LARGE_INTEGER li;
@@ -125,6 +128,18 @@ bool EqualsIgnoreCaseAscii(const std::string& a, const std::string& b) {
     return true;
 }
 
+std::wstring JoinPath(const std::wstring& rootDir, const wchar_t* relPath) {
+    std::wstring base = rootDir;
+    while (base.size() > 3 && (base.back() == L'\\' || base.back() == L'/')) {
+        base.pop_back();
+    }
+    if (base.empty()) return relPath;
+    if (base.back() == L'\\' || base.back() == L'/') {
+        return base + relPath;
+    }
+    return base + L"\\" + relPath;
+}
+
 } // namespace
 
 std::wstring Utf8ToWide(const std::string& utf8) {
@@ -157,6 +172,10 @@ void AbpkArchive::close() {
     m_isOpen = false;
     m_payloadOffset = 0;
     m_totalRawBytes = 0;
+    m_flags = 0;
+    SecureZeroMemory(m_keyVerify, sizeof(m_keyVerify));
+    m_hasMasterKey = false;
+    SecureZeroMemory(m_masterKey, sizeof(m_masterKey));
     m_entries.clear();
 }
 
@@ -186,9 +205,9 @@ bool AbpkArchive::open(const std::wstring& exePath, std::wstring& outError) {
         return false;
     }
 
-    if (std::memcmp(footer.magic, kAbpkMagic, sizeof(kAbpkMagic)) != 0 || footer.version != 1) {
+    if (std::memcmp(footer.magic, kAbpkMagic, sizeof(kAbpkMagic)) != 0 || footer.version != 2) {
         CloseHandle(h);
-        outError = L"当前可执行文件未封装汉化补丁数据（请使用 compile_installer.bat 生成完整安装包）。";
+        outError = L"当前可执行文件未封装有效的 ABPK v2 汉化补丁数据（请使用 compile_installer.bat 生成完整安装包）。";
         return false;
     }
 
@@ -242,7 +261,8 @@ bool AbpkArchive::open(const std::wstring& exePath, std::wstring& outError) {
             outError = L"安装包数据块偏移越界。";
             return false;
         }
-        if (rec.method != kMethodStore && rec.method != kMethodDeflate) {
+        uint16_t compMethod = rec.method & kMethodMask;
+        if (compMethod != kMethodStore && compMethod != kMethodDeflate) {
             CloseHandle(h);
             outError = L"安装包包含不支持的压缩方式。";
             return false;
@@ -273,7 +293,67 @@ bool AbpkArchive::open(const std::wstring& exePath, std::wstring& outError) {
     m_isOpen = true;
     m_payloadOffset = footer.payloadOffset;
     m_totalRawBytes = footer.totalRawBytes;
+    m_flags = footer.flags;
+    std::memcpy(m_keyVerify, footer.keyVerify, sizeof(m_keyVerify));
+    m_hasMasterKey = false;
+    SecureZeroMemory(m_masterKey, sizeof(m_masterKey));
     m_entries = std::move(entries);
+    return true;
+}
+
+bool AbpkArchive::deriveAndCheckKeyFromGameDir(const std::wstring& rootDir,
+                                               uint8_t outMasterKey[32],
+                                               std::wstring& outError) const {
+    if (!isEncrypted()) {
+        std::memset(outMasterKey, 0, 32);
+        return true;
+    }
+
+    std::wstring keyFilePath = JoinPath(rootDir, kKeyRelPath);
+    DWORD attrs = GetFileAttributesW(keyFilePath.c_str());
+    if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+        outError = L"未找到原版游戏校验文件 1st_beat\\bgm\\Treasure.ogg，无法解锁汉化补丁。";
+        return false;
+    }
+
+    std::wstring hashErr;
+    if (!ComputeFileSha256(keyFilePath, outMasterKey, hashErr)) {
+        outError = hashErr;
+        return false;
+    }
+
+    uint8_t actualTag[kKeyVerifySize] = {};
+    if (!DeriveKeyVerifyTag(outMasterKey, actualTag)) {
+        outError = L"计算原版游戏密钥校验摘要失败。";
+        return false;
+    }
+
+    if (std::memcmp(actualTag, m_keyVerify, kKeyVerifySize) != 0) {
+        SecureZeroMemory(outMasterKey, 32);
+        outError = L"原版游戏文件 1st_beat\\bgm\\Treasure.ogg 内容校验失败（文件损坏或非原版文件），无法解锁汉化补丁。";
+        return false;
+    }
+
+    return true;
+}
+
+bool AbpkArchive::checkKeyForGameDir(const std::wstring& rootDir, std::wstring& outError) const {
+    uint8_t key[32] = {};
+    bool ok = deriveAndCheckKeyFromGameDir(rootDir, key, outError);
+    SecureZeroMemory(key, sizeof(key));
+    return ok;
+}
+
+bool AbpkArchive::verifyAndSetKeyFromGameDir(const std::wstring& rootDir, std::wstring& outError) {
+    uint8_t key[32] = {};
+    if (!deriveAndCheckKeyFromGameDir(rootDir, key, outError)) {
+        m_hasMasterKey = false;
+        SecureZeroMemory(m_masterKey, sizeof(m_masterKey));
+        return false;
+    }
+    std::memcpy(m_masterKey, key, sizeof(m_masterKey));
+    SecureZeroMemory(key, sizeof(key));
+    m_hasMasterKey = true;
     return true;
 }
 
@@ -285,15 +365,33 @@ bool AbpkArchive::readEntryToMemory(const std::string& relPathUtf8,
         return false;
     }
     const AbpkEntry* found = nullptr;
-    for (const auto& e : m_entries) {
-        if (EqualsIgnoreCaseAscii(e.relPathUtf8, relPathUtf8)) {
-            found = &e;
+    size_t foundIdx = 0;
+    for (size_t i = 0; i < m_entries.size(); ++i) {
+        if (EqualsIgnoreCaseAscii(m_entries[i].relPathUtf8, relPathUtf8)) {
+            found = &m_entries[i];
+            foundIdx = i;
             break;
         }
     }
     if (!found) {
         outError = L"安装包内缺少条目：" + Utf8ToWide(relPathUtf8);
         return false;
+    }
+
+    bool encrypted = (found->method & kMethodFlagEncrypted) != 0;
+    uint16_t compMethod = found->method & kMethodMask;
+
+    Aes256CtrStream cipher;
+    if (encrypted) {
+        if (!m_hasMasterKey) {
+            outError = L"尚未通过原版游戏校验，无法解密条目：" + found->relPathWide;
+            return false;
+        }
+        uint8_t iv[kAesBlockSize] = {};
+        if (!DeriveEntryCtrIv(m_masterKey, static_cast<uint32_t>(foundIdx), found->relPathUtf8, iv) ||
+            !cipher.init(m_masterKey, iv, outError)) {
+            return false;
+        }
     }
 
     HANDLE h = static_cast<HANDLE>(m_fileHandle);
@@ -305,11 +403,16 @@ bool AbpkArchive::readEntryToMemory(const std::string& relPathUtf8,
     outBytes.clear();
     outBytes.reserve(static_cast<size_t>(found->rawSize));
 
-    if (found->method == kMethodStore) {
+    if (compMethod == kMethodStore) {
         outBytes.resize(static_cast<size_t>(found->rawSize));
         if (found->rawSize > 0 && !ReadExact(h, &outBytes[0], static_cast<size_t>(found->rawSize))) {
             outError = L"读取安装包内部文件失败。";
             return false;
+        }
+        if (encrypted && !outBytes.empty()) {
+            if (!cipher.process(reinterpret_cast<uint8_t*>(&outBytes[0]), outBytes.size(), outError)) {
+                return false;
+            }
         }
         uint32_t crc = Crc32Bytes(reinterpret_cast<const uint8_t*>(outBytes.data()), outBytes.size());
         if (crc != found->crc32) {
@@ -320,12 +423,16 @@ bool AbpkArchive::readEntryToMemory(const std::string& relPathUtf8,
     }
 
     uint64_t remaining = found->compSize;
+    std::wstring cryptoErr;
     auto readFn = [&](uint8_t* dst, size_t maxLen) -> int {
         if (remaining == 0) return 0;
         size_t toRead = (remaining < maxLen) ? static_cast<size_t>(remaining) : maxLen;
         DWORD got = 0;
         if (!ReadFile(h, dst, static_cast<DWORD>(toRead), &got, nullptr)) return -1;
         remaining -= got;
+        if (encrypted && got > 0) {
+            if (!cipher.process(dst, got, cryptoErr)) return -1;
+        }
         return static_cast<int>(got);
     };
     auto writeFn = [&](const uint8_t* src, size_t len) -> bool {
@@ -337,7 +444,11 @@ bool AbpkArchive::readEntryToMemory(const std::string& relPathUtf8,
     uint32_t crc = 0;
     std::string infErr;
     if (!InflateRawStream(readFn, writeFn, &written, &crc, &infErr)) {
-        outError = L"解压内部文件失败：" + found->relPathWide + L" (" + Utf8ToWide(infErr) + L")";
+        if (!cryptoErr.empty()) {
+            outError = cryptoErr;
+        } else {
+            outError = L"解压内部文件失败：" + found->relPathWide + L" (" + Utf8ToWide(infErr) + L")";
+        }
         return false;
     }
     if (written != found->rawSize || crc != found->crc32) {
@@ -355,6 +466,22 @@ bool AbpkArchive::extractEntryToFile(const AbpkEntry& entry,
                                      uint32_t& outWinErr,
                                      std::wstring& outError) const {
     outWinErr = 0;
+
+    bool encrypted = (entry.method & kMethodFlagEncrypted) != 0;
+    uint16_t compMethod = entry.method & kMethodMask;
+
+    Aes256CtrStream cipher;
+    if (encrypted) {
+        if (!m_hasMasterKey) {
+            outError = L"尚未通过原版游戏校验，无法解密补丁文件：" + entry.relPathWide;
+            return false;
+        }
+        uint8_t iv[kAesBlockSize] = {};
+        if (!DeriveEntryCtrIv(m_masterKey, static_cast<uint32_t>(entryIdx), entry.relPathUtf8, iv) ||
+            !cipher.init(m_masterKey, iv, outError)) {
+            return false;
+        }
+    }
 
     size_t slash = fullTargetPath.find_last_of(L"\\/");
     if (slash != std::wstring::npos) {
@@ -410,7 +537,7 @@ bool AbpkArchive::extractEntryToFile(const AbpkEntry& entry,
     };
 
     bool ok = true;
-    if (entry.method == kMethodStore) {
+    if (compMethod == kMethodStore) {
         std::vector<uint8_t> buf(256 * 1024);
         uint64_t rem = entry.rawSize;
         while (rem > 0) {
@@ -421,6 +548,12 @@ bool AbpkArchive::extractEntryToFile(const AbpkEntry& entry,
                 outError = L"读取安装包文件流失败：" + entry.relPathWide;
                 ok = false;
                 break;
+            }
+            if (encrypted) {
+                if (!cipher.process(buf.data(), got, outError)) {
+                    ok = false;
+                    break;
+                }
             }
             DWORD writeErr = 0;
             if (!WriteExact(outH, buf.data(), got, writeErr)) {
@@ -438,12 +571,16 @@ bool AbpkArchive::extractEntryToFile(const AbpkEntry& entry,
     } else {
         uint64_t compRem = entry.compSize;
         DWORD writeErr = 0;
+        std::wstring cryptoErr;
         auto readFn = [&](uint8_t* dst, size_t maxLen) -> int {
             if (compRem == 0) return 0;
             size_t toRead = (compRem < maxLen) ? static_cast<size_t>(compRem) : maxLen;
             DWORD got = 0;
             if (!ReadFile(inH, dst, static_cast<DWORD>(toRead), &got, nullptr)) return -1;
             compRem -= got;
+            if (encrypted && got > 0) {
+                if (!cipher.process(dst, got, cryptoErr)) return -1;
+            }
             return static_cast<int>(got);
         };
         auto writeFn = [&](const uint8_t* src, size_t len) -> bool {
@@ -460,6 +597,8 @@ bool AbpkArchive::extractEntryToFile(const AbpkEntry& entry,
             outWinErr = writeErr;
             if (writeErr != 0) {
                 outError = L"写入目标文件失败：" + fullTargetPath + L"\n原因：" + FormatWinError(writeErr);
+            } else if (!cryptoErr.empty()) {
+                outError = cryptoErr;
             } else {
                 outError = L"解压文件失败：" + entry.relPathWide + L" (" + Utf8ToWide(infErr) + L")";
             }
@@ -489,6 +628,10 @@ bool AbpkArchive::extractAll(const std::wstring& targetRootDir,
                              std::wstring& outError) const {
     if (!m_isOpen || !m_fileHandle) {
         outError = L"安装包尚未打开。";
+        return false;
+    }
+    if (isEncrypted() && !m_hasMasterKey) {
+        outError = L"尚未验证原版游戏密钥文件（1st_beat\\bgm\\Treasure.ogg），无法释放汉化补丁。";
         return false;
     }
 
