@@ -106,3 +106,5 @@
 #define @DCT状态 68
 #define @维也纳香肠 69
 #define @火腿煎蛋 70
+#define @桃井薰 71
+#define @美空云雀 72
