@@ -9,8 +9,7 @@ import sys
 import time
 from pathlib import Path
 import requests
-#虽然5.0版本以后的siglus-ssu内建了const.py，但鉴于这里只导入了dbs，还是需要手动把const.py写入编译库
-from siglus_ssu import dbs
+import siglus_dbs as dbs
 import subprocess
 from datetime import datetime
 
@@ -212,7 +211,7 @@ def modify_csv(value):
 
 
 def build_dbs():
-    print("正在调用siglus-ssu, 生成游戏内dbs数据库...")
+    print("正在生成游戏内dbs数据库...")
     compile_dbs(CSV_FILE, DBS_FILE)
     print("游戏内dbs数据已生成。")
 

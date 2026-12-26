@@ -7,10 +7,6 @@ a = Analysis(
     binaries=[],
     datas=[
 		(
-            'const.py',
-            'siglus_ssu'
-        ),
-		(
 			"icon.png",
 			"."
 		),
@@ -25,6 +21,7 @@ a = Analysis(
 	],
     hiddenimports=[
         "music_player",
+        "siglus_dbs",
         "PIL",
         "PIL.ImageTk",
         "pygame",
@@ -36,7 +33,7 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=[],
+    excludes=["siglus_ssu"],
     noarchive=False,
     optimize=0,
 )
