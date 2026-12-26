@@ -523,12 +523,16 @@ class LyricsDissolveOverlay:
         ass_path: str,
         fps: float,
         fade_in_ms: float = 300.0,
+        fade_in_mode: str = "ease-out",
+        lead_in_ms: float = 550.0,
         dissolve_ms: float = 1500.0,
         extend_ms: float = 1200.0,
         seed: int = 20261224,
     ):
         self.fps = float(fps)
         self.fade_in_s = float(fade_in_ms) / 1000.0
+        self.fade_in_mode = fade_in_mode
+        self.lead_in_s = max(0.0, float(lead_in_ms) / 1000.0)
         self.dissolve_s = float(dissolve_ms) / 1000.0
         self.extend_s = max(0.0, float(extend_ms) / 1000.0)
         self.lines: list[dict] = []
@@ -616,12 +620,34 @@ class LyricsDissolveOverlay:
         rng = np.random.default_rng(seed)
 
         for idx, (orig_s, orig_e, _style, _txt) in enumerate(raw_events):
+            prev_e = raw_events[idx - 1][1] if idx > 0 else 0.0
             nxt_s = raw_events[idx + 1][0] if idx + 1 < len(raw_events) else 9999.0
-            # Extend end time into trailing silence (up to +extend_s) without colliding with next line
-            t_end = min(orig_e + self.extend_s, nxt_s - 0.04)
-            t_end = max(t_end, orig_e)
-            t_dis_start = max(orig_s + self.fade_in_s + 0.10, t_end - self.dissolve_s)
-            dis_dur = max(0.25, t_end - t_dis_start)
+
+            # Symmetric timing algorithm with zero dead invisible padding:
+            # 1) Lead-in extension (forward): in particle mode, start gathering up to `lead_in_s`
+            #    earlier so solid text finishes coalescing right around `orig_s` without colliding
+            #    with the previous line's solid text.
+            if self.fade_in_mode == "particle":
+                gap_prev = max(0.0, orig_s - prev_e)
+                max_lead = min(self.lead_in_s, gap_prev * 0.55 + 0.35) if idx > 0 else self.lead_in_s
+                t_start = max(0.0, orig_s - max_lead)
+                gather_dur = max(0.35, self.fade_in_s)
+                t_hold_start = t_start + gather_dur
+            else:
+                t_start = orig_s
+                gather_dur = self.fade_in_s
+                t_hold_start = orig_s + self.fade_in_s
+
+            # 2) Trailing extension (backward): extend into silence up to `extend_s`, allowing
+            #    only the fading stardust tail to overlap smoothly into next line's incoming particles.
+            gap_next = max(0.0, nxt_s - orig_e)
+            if self.fade_in_mode == "particle":
+                max_ext = min(self.extend_s, gap_next * 0.55 + 0.35) if idx + 1 < len(raw_events) else self.extend_s
+            else:
+                max_ext = min(self.extend_s, gap_next + 0.9) if idx + 1 < len(raw_events) else self.extend_s
+            t_end = orig_e + max_ext
+            t_dis_start = max(t_hold_start + 0.15, t_end - self.dissolve_s)
+            dis_dur = max(0.30, t_end - t_dis_start)
 
             # Downsample 2x -> 1x exact box filter for ultra-clean anti-aliased white core alpha
             core_ss = frames_rgb_ss[idx].mean(axis=2, dtype=np.float32) * inv_255
@@ -678,9 +704,17 @@ class LyricsDissolveOverlay:
             raw_t = 0.72 * nx + 0.28 * ny + noise
             r_lo = float(raw_t[nz].min())
             r_hi = float(raw_t[nz].max())
-            sweep_dur = dis_dur * 0.44
-            fade_edge = min(0.11, dis_dur * 0.09)
-            t_emit_map = np.clip((raw_t - r_lo) / max(r_hi - r_lo, 1e-6), 0.0, 1.0) * sweep_dur
+            norm_wave = np.clip((raw_t - r_lo) / max(r_hi - r_lo, 1e-6), 0.0, 1.0)
+
+            # Tightened dissolve timings so particles stay visibly luminous right up to t_end (zero dead tail)
+            sweep_dur = dis_dur * 0.54
+            fade_edge = min(0.10, dis_dur * 0.08)
+            t_emit_map = norm_wave * sweep_dur
+
+            # Symmetric gather (fade-in from bottom-right): lower-right arrives first -> sweeps toward upper-left
+            in_sweep_dur = gather_dur * 0.54
+            in_fade_edge = min(0.10, gather_dur * 0.08)
+            t_arrive_map = (1.0 - norm_wave) * in_sweep_dur
 
             py_idx, px_idx = np.nonzero(nz)
             n_p = len(py_idx)
@@ -691,11 +725,17 @@ class LyricsDissolveOverlay:
             p_dvp = dvp[py_idx, px_idx].astype(np.float32)
             p_al = al[py_idx, px_idx].astype(np.float32)
             p_temit = t_emit_map[py_idx, px_idx].astype(np.float32)
+            p_tarrive = t_arrive_map[py_idx, px_idx].astype(np.float32)
 
-            # Compact gentle upper-left stardust drift scaled to dis_dur
-            rem_life_hi = max(0.35, dis_dur - sweep_dur)
-            rem_life_lo = max(0.25, rem_life_hi * 0.62)
+            # Compact gentle stardust drift (tightened life range -> no dead gap!)
+            rem_life_hi = max(0.28, dis_dur - sweep_dur)
+            rem_life_lo = max(0.22, rem_life_hi * 0.76)
             p_life = rng.uniform(rem_life_lo, rem_life_hi, size=n_p).astype(np.float32)
+
+            in_life_hi = max(0.22, gather_dur - in_sweep_dur)
+            in_life_lo = max(0.18, in_life_hi * 0.76)
+            p_in_life = rng.uniform(in_life_lo, in_life_hi, size=n_p).astype(np.float32)
+
             p_vx = -rng.uniform(10.0, 32.0, size=n_p).astype(np.float32)
             p_vy = -rng.uniform(3.0, 13.0, size=n_p).astype(np.float32)
             p_ax = -rng.uniform(2.0, 9.0, size=n_p).astype(np.float32)
@@ -712,18 +752,25 @@ class LyricsDissolveOverlay:
                 spark_ids = bright_ids
 
             self.lines.append({
-                "t_start": orig_s,
+                "t_start": t_start,
+                "t_hold_start": t_hold_start,
                 "t_dis_start": t_dis_start,
                 "t_end": t_end,
+                "gather_dur": gather_dur,
+                "in_sweep_dur": in_sweep_dur,
+                "in_fade_edge": in_fade_edge,
                 "dis_dur": dis_dur,
                 "sweep_dur": sweep_dur,
                 "fade_edge": fade_edge,
                 "x0": x0, "x1": x1, "y0": y0, "y1": y1,
                 "yp": yp, "dup": dup, "dvp": dvp, "al": al,
+                "nx_row": (np.arange(bw, dtype=np.float32) / max(bw - 1, 1))[None, :],
                 "t_emit_map": t_emit_map,
+                "t_arrive_map": t_arrive_map,
                 "p_x0": p_x0, "p_y0": p_y0,
                 "p_yp": p_yp, "p_dup": p_dup, "p_dvp": p_dvp, "p_al": p_al,
                 "p_temit": p_temit, "p_life": p_life,
+                "p_tarrive": p_tarrive, "p_in_life": p_in_life,
                 "p_vx": p_vx, "p_vy": p_vy, "p_ax": p_ax, "p_ay": p_ay,
                 "p_sway_amp": p_sway_amp, "p_sway_freq": p_sway_freq,
                 "p_phase": p_phase, "p_twinkle_freq": p_twinkle_freq,
@@ -731,7 +778,116 @@ class LyricsDissolveOverlay:
             })
 
         print(f"lyrics   : {len(self.lines)} lines loaded from {ass_path} "
-              f"(fade_in={fade_in_ms:.0f}ms, extend={extend_ms:.0f}ms, dissolve={dissolve_ms:.0f}ms, outer-glow)")
+              f"(fade_in={fade_in_ms:.0f}ms [{fade_in_mode}], lead_in={lead_in_ms:.0f}ms, "
+              f"extend={extend_ms:.0f}ms, dissolve={dissolve_ms:.0f}ms, outer-glow)")
+
+    def _splat_particles(
+        self,
+        ln: dict,
+        out_buf: np.ndarray,
+        t_eval: float,
+        p_t0: np.ndarray,
+        p_life_arr: np.ndarray,
+        fade_edge: float,
+        dir_sign: float,
+    ) -> None:
+        """
+        Vectorized sub-pixel stardust splatting.
+        dir_sign = +1.0 -> dissolve (particles drift upper-left: vx<0, vy<0)
+        dir_sign = -1.0 -> gather   (time-reversed: particles arrive from bottom-right: -vx>0, -vy>0)
+        """
+        dt = t_eval - p_t0
+        alive = (dt > 0.0) & (dt < p_life_arr)
+        if not alive.any():
+            return
+
+        idx = np.nonzero(alive)[0]
+        dt_a = dt[idx]
+        u = dt_a / p_life_arr[idx]
+
+        sway = ln["p_sway_amp"][idx] * np.sin(dt_a * ln["p_sway_freq"][idx] + ln["p_phase"][idx])
+        px = ln["p_x0"][idx] + dir_sign * (ln["p_vx"][idx] * dt_a + 0.5 * ln["p_ax"][idx] * dt_a * dt_a) + sway * 0.65
+        py = ln["p_y0"][idx] + dir_sign * (ln["p_vy"][idx] * dt_a + 0.5 * ln["p_ay"][idx] * dt_a * dt_a) - sway * 0.35
+
+        fade_in = np.clip(dt_a / fade_edge, 0.0, 1.0)
+        fade_out = np.power(np.clip(1.0 - u, 0.0, 1.0), 1.20)
+        twinkle = 0.84 + 0.16 * np.sin(dt_a * ln["p_twinkle_freq"][idx] + ln["p_phase"][idx])
+        w_vis = (fade_in * fade_out * twinkle).astype(np.float32)
+
+        inb = (px >= 1.0) & (px < W0 - 2.0) & (py >= 1.0) & (py < H0 - 2.0) & (w_vis > 1e-4)
+        if not inb.any():
+            return
+
+        px = px[inb]
+        py = py[inb]
+        w_vis = w_vis[inb]
+        sel = idx[inb]
+
+        boost = 1.0 + 0.25 * np.sin(np.clip(u[inb], 0.0, 1.0) * np.pi)
+        p_y = ln["p_yp"][sel] * w_vis * boost
+        p_du = ln["p_dup"][sel] * w_vis * boost
+        p_dv = ln["p_dvp"][sel] * w_vis * boost
+        p_a = ln["p_al"][sel] * w_vis
+
+        x0_i = np.floor(px).astype(np.int32)
+        y0_i = np.floor(py).astype(np.int32)
+        fx = (px - x0_i).astype(np.float32)
+        fy = (py - y0_i).astype(np.float32)
+
+        bx0 = max(0, int(x0_i.min()) - 2)
+        bx1 = min(W0, int(x0_i.max()) + 4)
+        by0 = max(0, int(y0_i.min()) - 2)
+        by1 = min(H0, int(y0_i.max()) + 4)
+        bw = bx1 - bx0
+        bh = by1 - by0
+        lx = x0_i - bx0
+        ly = y0_i - by0
+
+        acc = np.zeros((4, bh, bw), dtype=np.float32)
+        for dy_o, wy in ((0, 1.0 - fy), (1, fy)):
+            for dx_o, wx in ((0, 1.0 - fx), (1, fx)):
+                wt = wx * wy
+                np.add.at(acc[0], (ly + dy_o, lx + dx_o), p_y * wt)
+                np.add.at(acc[1], (ly + dy_o, lx + dx_o), p_du * wt)
+                np.add.at(acc[2], (ly + dy_o, lx + dx_o), p_dv * wt)
+                np.add.at(acc[3], (ly + dy_o, lx + dx_o), p_a * wt)
+
+        spark_ids = ln["spark_ids"]
+        if len(spark_ids):
+            dt_s = t_eval - p_t0[spark_ids]
+            s_alive = (dt_s > 0.0) & (dt_s < p_life_arr[spark_ids])
+            if s_alive.any():
+                s_idx = spark_ids[s_alive]
+                dt_sa = dt_s[s_alive]
+                u_s = dt_sa / p_life_arr[s_idx]
+                sway_s = ln["p_sway_amp"][s_idx] * np.sin(dt_sa * ln["p_sway_freq"][s_idx] + ln["p_phase"][s_idx])
+                sx = np.rint(ln["p_x0"][s_idx] + dir_sign * (ln["p_vx"][s_idx] * dt_sa + 0.5 * ln["p_ax"][s_idx] * dt_sa * dt_sa) + sway_s * 0.65).astype(np.int32)
+                sy = np.rint(ln["p_y0"][s_idx] + dir_sign * (ln["p_vy"][s_idx] * dt_sa + 0.5 * ln["p_ay"][s_idx] * dt_sa * dt_sa) - sway_s * 0.35).astype(np.int32)
+                s_vis = (np.clip(dt_sa / fade_edge, 0.0, 1.0)
+                         * np.power(np.clip(1.0 - u_s, 0.0, 1.0), 1.15)
+                         * (0.75 + 0.25 * np.sin(dt_sa * 16.0 + ln["p_phase"][s_idx]))).astype(np.float32)
+                s_in = (sx >= bx0 + 1) & (sx < bx1 - 1) & (sy >= by0 + 1) & (sy < by1 - 1) & (s_vis > 0.02)
+                if s_in.any():
+                    lsx = sx[s_in] - bx0
+                    lsy = sy[s_in] - by0
+                    sv = s_vis[s_in]
+                    for oy, ox, k in (
+                        (0, 0, 0.42),
+                        (-1, 0, 0.20), (1, 0, 0.20), (0, -1, 0.20), (0, 1, 0.20),
+                        (-1, -1, 0.09), (-1, 1, 0.09), (1, -1, 0.09), (1, 1, 0.09),
+                    ):
+                        np.add.at(acc[0], (lsy + oy, lsx + ox), 205.0 * sv * k)
+                        np.add.at(acc[1], (lsy + oy, lsx + ox), 34.0 * sv * k)
+                        np.add.at(acc[2], (lsy + oy, lsx + ox), -16.0 * sv * k)
+                        np.add.at(acc[3], (lsy + oy, lsx + ox), 0.72 * sv * k)
+
+        a_eff = np.clip(acc[3], 0.0, 1.0)
+        scale_norm = np.where(acc[3] > 1.0, 1.0 / np.maximum(acc[3], 1e-6), 1.0)
+        ia = 1.0 - a_eff
+        sub = out_buf[:, by0:by1, bx0:bx1]
+        sub[0] = sub[0] * ia + acc[0] * scale_norm
+        sub[1] = 128.0 + (sub[1] - 128.0) * ia + acc[1] * scale_norm
+        sub[2] = 128.0 + (sub[2] - 128.0) * ia + acc[2] * scale_norm
 
     def composite_frame(self, n: int, out_buf: np.ndarray) -> None:
         t = n / self.fps
@@ -741,24 +897,58 @@ class LyricsDissolveOverlay:
 
             x0, x1, y0, y1 = ln["x0"], ln["x1"], ln["y0"], ln["y1"]
 
-            # Phase 1 & 2: fade-in or intact hold
-            if t < ln["t_dis_start"]:
-                w = min(1.0, (t - ln["t_start"]) / max(self.fade_in_s, 1e-6))
-                if w <= 1e-4:
-                    continue
-                sub = out_buf[:, y0:y1, x0:x1]
-                a = ln["al"] * np.float32(w)
-                ia = 1.0 - a
-                sub[0] = sub[0] * ia + ln["yp"] * np.float32(w)
-                sub[1] = 128.0 + (sub[1] - 128.0) * ia + ln["dup"] * np.float32(w)
-                sub[2] = 128.0 + (sub[2] - 128.0) * ia + ln["dvp"] * np.float32(w)
+            # Phase 1: Particle gather fade-in (symmetric mirror from bottom-right -> upper-left)
+            if self.fade_in_mode == "particle" and t < ln["t_hold_start"]:
+                t_rem = ln["t_hold_start"] - t
+                in_edge = ln["in_fade_edge"]
+                if t_rem < ln["in_sweep_dur"] + in_edge:
+                    keep = np.clip(1.0 - (t_rem - ln["t_arrive_map"]) / in_edge, 0.0, 1.0).astype(np.float32)
+                    if keep.max() > 1e-4:
+                        sub = out_buf[:, y0:y1, x0:x1]
+                        a = ln["al"] * keep
+                        ia = 1.0 - a
+                        sub[0] = sub[0] * ia + ln["yp"] * keep
+                        sub[1] = 128.0 + (sub[1] - 128.0) * ia + ln["dup"] * keep
+                        sub[2] = 128.0 + (sub[2] - 128.0) * ia + ln["dvp"] * keep
+                self._splat_particles(
+                    ln, out_buf, t_rem, ln["p_tarrive"], ln["p_in_life"], in_edge, dir_sign=-1.0
+                )
                 continue
 
-            # Phase 3: pixel-level stardust dissolve
+            # Phase 1 (non-particle) & Phase 2 (intact hold)
+            if t < ln["t_dis_start"]:
+                u = min(1.0, (t - ln["t_start"]) / max(self.fade_in_s, 1e-6))
+                if u <= 1e-4:
+                    continue
+                sub = out_buf[:, y0:y1, x0:x1]
+                if u >= 1.0 or self.fade_in_mode == "particle":
+                    a = ln["al"]
+                    ia = 1.0 - a
+                    sub[0] = sub[0] * ia + ln["yp"]
+                    sub[1] = 128.0 + (sub[1] - 128.0) * ia + ln["dup"]
+                    sub[2] = 128.0 + (sub[2] - 128.0) * ia + ln["dvp"]
+                elif self.fade_in_mode == "ltr":
+                    feather = np.float32(0.28)
+                    front = np.float32(u * (1.0 + feather))
+                    m = np.clip((front - ln["nx_row"]) / feather, 0.0, 1.0)
+                    w_map = m * m * (3.0 - 2.0 * m)
+                    a = ln["al"] * w_map
+                    ia = 1.0 - a
+                    sub[0] = sub[0] * ia + ln["yp"] * w_map
+                    sub[1] = 128.0 + (sub[1] - 128.0) * ia + ln["dup"] * w_map
+                    sub[2] = 128.0 + (sub[2] - 128.0) * ia + ln["dvp"] * w_map
+                else:
+                    w = np.float32(1.0 - (1.0 - u) ** 3) if self.fade_in_mode == "ease-out" else np.float32(u)
+                    a = ln["al"] * w
+                    ia = 1.0 - a
+                    sub[0] = sub[0] * ia + ln["yp"] * w
+                    sub[1] = 128.0 + (sub[1] - 128.0) * ia + ln["dup"] * w
+                    sub[2] = 128.0 + (sub[2] - 128.0) * ia + ln["dvp"] * w
+                continue
+
+            # Phase 3: pixel-level stardust dissolve (toward upper-left)
             t_rel = t - ln["t_dis_start"]
             fade_edge = ln["fade_edge"]
-
-            # 3a. Remaining intact pixels
             if t_rel < ln["sweep_dur"] + fade_edge:
                 keep = np.clip(1.0 - (t_rel - ln["t_emit_map"]) / fade_edge, 0.0, 1.0).astype(np.float32)
                 if keep.max() > 1e-4:
@@ -769,99 +959,9 @@ class LyricsDissolveOverlay:
                     sub[1] = 128.0 + (sub[1] - 128.0) * ia + ln["dup"] * keep
                     sub[2] = 128.0 + (sub[2] - 128.0) * ia + ln["dvp"] * keep
 
-            # 3b. Released stardust particles
-            dt = t_rel - ln["p_temit"]
-            alive = (dt > 0.0) & (dt < ln["p_life"])
-            if not alive.any():
-                continue
-
-            idx = np.nonzero(alive)[0]
-            dt_a = dt[idx]
-            u = dt_a / ln["p_life"][idx]
-
-            sway = ln["p_sway_amp"][idx] * np.sin(dt_a * ln["p_sway_freq"][idx] + ln["p_phase"][idx])
-            px = ln["p_x0"][idx] + ln["p_vx"][idx] * dt_a + 0.5 * ln["p_ax"][idx] * dt_a * dt_a + sway * 0.65
-            py = ln["p_y0"][idx] + ln["p_vy"][idx] * dt_a + 0.5 * ln["p_ay"][idx] * dt_a * dt_a - sway * 0.35
-
-            fade_in = np.clip(dt_a / fade_edge, 0.0, 1.0)
-            fade_out = np.power(np.clip(1.0 - u, 0.0, 1.0), 1.65)
-            twinkle = 0.84 + 0.16 * np.sin(dt_a * ln["p_twinkle_freq"][idx] + ln["p_phase"][idx])
-            w_vis = (fade_in * fade_out * twinkle).astype(np.float32)
-
-            inb = (px >= 1.0) & (px < W0 - 2.0) & (py >= 1.0) & (py < H0 - 2.0) & (w_vis > 1e-4)
-            if not inb.any():
-                continue
-
-            px = px[inb]
-            py = py[inb]
-            w_vis = w_vis[inb]
-            sel = idx[inb]
-
-            boost = 1.0 + 0.25 * np.sin(np.clip(u[inb], 0.0, 1.0) * np.pi)
-            p_y = ln["p_yp"][sel] * w_vis * boost
-            p_du = ln["p_dup"][sel] * w_vis * boost
-            p_dv = ln["p_dvp"][sel] * w_vis * boost
-            p_a = ln["p_al"][sel] * w_vis
-
-            x0_i = np.floor(px).astype(np.int32)
-            y0_i = np.floor(py).astype(np.int32)
-            fx = (px - x0_i).astype(np.float32)
-            fy = (py - y0_i).astype(np.float32)
-
-            bx0 = max(0, int(x0_i.min()) - 2)
-            bx1 = min(W0, int(x0_i.max()) + 4)
-            by0 = max(0, int(y0_i.min()) - 2)
-            by1 = min(H0, int(y0_i.max()) + 4)
-            bw = bx1 - bx0
-            bh = by1 - by0
-            lx = x0_i - bx0
-            ly = y0_i - by0
-
-            acc = np.zeros((4, bh, bw), dtype=np.float32)
-            for dy_o, wy in ((0, 1.0 - fy), (1, fy)):
-                for dx_o, wx in ((0, 1.0 - fx), (1, fx)):
-                    wt = wx * wy
-                    np.add.at(acc[0], (ly + dy_o, lx + dx_o), p_y * wt)
-                    np.add.at(acc[1], (ly + dy_o, lx + dx_o), p_du * wt)
-                    np.add.at(acc[2], (ly + dy_o, lx + dx_o), p_dv * wt)
-                    np.add.at(acc[3], (ly + dy_o, lx + dx_o), p_a * wt)
-
-            spark_ids = ln["spark_ids"]
-            if len(spark_ids):
-                dt_s = t_rel - ln["p_temit"][spark_ids]
-                s_alive = (dt_s > 0.0) & (dt_s < ln["p_life"][spark_ids])
-                if s_alive.any():
-                    s_idx = spark_ids[s_alive]
-                    dt_sa = dt_s[s_alive]
-                    u_s = dt_sa / ln["p_life"][s_idx]
-                    sway_s = ln["p_sway_amp"][s_idx] * np.sin(dt_sa * ln["p_sway_freq"][s_idx] + ln["p_phase"][s_idx])
-                    sx = np.rint(ln["p_x0"][s_idx] + ln["p_vx"][s_idx] * dt_sa + 0.5 * ln["p_ax"][s_idx] * dt_sa * dt_sa + sway_s * 0.65).astype(np.int32)
-                    sy = np.rint(ln["p_y0"][s_idx] + ln["p_vy"][s_idx] * dt_sa + 0.5 * ln["p_ay"][s_idx] * dt_sa * dt_sa - sway_s * 0.35).astype(np.int32)
-                    s_vis = (np.clip(dt_sa / fade_edge, 0.0, 1.0)
-                             * np.power(np.clip(1.0 - u_s, 0.0, 1.0), 1.4)
-                             * (0.75 + 0.25 * np.sin(dt_sa * 16.0 + ln["p_phase"][s_idx]))).astype(np.float32)
-                    s_in = (sx >= bx0 + 1) & (sx < bx1 - 1) & (sy >= by0 + 1) & (sy < by1 - 1) & (s_vis > 0.02)
-                    if s_in.any():
-                        lsx = sx[s_in] - bx0
-                        lsy = sy[s_in] - by0
-                        sv = s_vis[s_in]
-                        for oy, ox, k in (
-                            (0, 0, 0.42),
-                            (-1, 0, 0.20), (1, 0, 0.20), (0, -1, 0.20), (0, 1, 0.20),
-                            (-1, -1, 0.09), (-1, 1, 0.09), (1, -1, 0.09), (1, 1, 0.09),
-                        ):
-                            np.add.at(acc[0], (lsy + oy, lsx + ox), 205.0 * sv * k)
-                            np.add.at(acc[1], (lsy + oy, lsx + ox), 34.0 * sv * k)
-                            np.add.at(acc[2], (lsy + oy, lsx + ox), -16.0 * sv * k)
-                            np.add.at(acc[3], (lsy + oy, lsx + ox), 0.72 * sv * k)
-
-            a_eff = np.clip(acc[3], 0.0, 1.0)
-            scale_norm = np.where(acc[3] > 1.0, 1.0 / np.maximum(acc[3], 1e-6), 1.0)
-            ia = 1.0 - a_eff
-            sub = out_buf[:, by0:by1, bx0:bx1]
-            sub[0] = sub[0] * ia + acc[0] * scale_norm
-            sub[1] = 128.0 + (sub[1] - 128.0) * ia + acc[1] * scale_norm
-            sub[2] = 128.0 + (sub[2] - 128.0) * ia + acc[2] * scale_norm
+            self._splat_particles(
+                ln, out_buf, t_rel, ln["p_temit"], ln["p_life"], fade_edge, dir_sign=+1.0
+            )
 
 
 def main():
@@ -910,8 +1010,12 @@ def main():
                     help="Optional clean ASS file to render lyrics with pixel-level stardust dissolve directly in float32 YUV")
     ap.add_argument("--no-lyrics", action="store_true",
                     help="Disable built-in pixel-dissolve lyrics rendering")
-    ap.add_argument("--lyrics-fade-in-ms", type=float, default=300.0,
-                    help="Duration of lyric fade-in in ms (default: 300)")
+    ap.add_argument("--lyrics-fade-in-ms", type=float, default=1200.0,
+                    help="Duration of lyric fade-in in ms (default: 1200 for particle mode)")
+    ap.add_argument("--lyrics-fade-in-mode", choices=("linear", "ease-out", "ltr", "particle"), default="particle",
+                    help="Lyric fade-in mode: particle (default, symmetric bottom-right gather), ease-out, linear, or ltr")
+    ap.add_argument("--lyrics-lead-in-ms", type=float, default=750.0,
+                    help="Max start-time lead-in extension (ms) before orig_start in particle fade-in mode (default: 750)")
     ap.add_argument("--lyrics-extend-ms", type=float, default=1200.0,
                     help="Max end-time extension into trailing silence in ms without overlapping next line (default: 1200)")
     ap.add_argument("--lyrics-dissolve-ms", type=float, default=1500.0,
@@ -1030,6 +1134,8 @@ def main():
             ass_path=a.lyrics_ass,
             fps=fps,
             fade_in_ms=a.lyrics_fade_in_ms,
+            fade_in_mode=a.lyrics_fade_in_mode,
+            lead_in_ms=a.lyrics_lead_in_ms,
             dissolve_ms=a.lyrics_dissolve_ms,
             extend_ms=a.lyrics_extend_ms,
         )

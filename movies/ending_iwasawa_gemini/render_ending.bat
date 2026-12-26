@@ -28,12 +28,16 @@ set "GOP=0"
 set "AUDIO_BITRATE=256k"
 
 rem Lyrics timing parameters (milliseconds, edit as needed):
-rem   LYRICS_FADE_IN_MS  : Fade-in duration (default 300)
-rem   LYRICS_EXTEND_MS   : Max end-time extension into trailing silence (default 1200)
-rem   LYRICS_DISSOLVE_MS : Pixel-dissolve fade-out duration (default 1500)
-set "LYRICS_FADE_IN_MS=500"
-set "LYRICS_EXTEND_MS=1700"
-set "LYRICS_DISSOLVE_MS=2000"
+rem   LYRICS_FADE_IN_MODE : Fade-in mode: particle (default) / ease-out / linear / ltr
+rem   LYRICS_FADE_IN_MS   : Particle gather / fade-in duration (default 1200)
+rem   LYRICS_LEAD_IN_MS   : Max forward lead-in extension before lyric start (default 750)
+rem   LYRICS_EXTEND_MS    : Max backward end-time extension after lyric end (default 1200)
+rem   LYRICS_DISSOLVE_MS  : Pixel-dissolve fade-out duration (default 1500)
+set "LYRICS_FADE_IN_MODE=particle"
+set "LYRICS_FADE_IN_MS=1200"
+set "LYRICS_LEAD_IN_MS=750"
+set "LYRICS_EXTEND_MS=1200"
+set "LYRICS_DISSOLVE_MS=1500"
 rem ---------------------------------------------------------------------------
 
 rem Determine staffroll PNG: dragged argument > local staffroll*.png > ..\ending_iwasawa\
@@ -74,7 +78,7 @@ set "BGM_ARG="
 if exist "%BGM%" set "BGM_ARG=--bgm "%BGM%""
 
 set "LYRICS_ARG="
-if exist "%LYRICS%" set "LYRICS_ARG=--lyrics-ass "%LYRICS%" --lyrics-fade-in-ms %LYRICS_FADE_IN_MS% --lyrics-extend-ms %LYRICS_EXTEND_MS% --lyrics-dissolve-ms %LYRICS_DISSOLVE_MS%"
+if exist "%LYRICS%" set "LYRICS_ARG=--lyrics-ass "%LYRICS%" --lyrics-fade-in-mode %LYRICS_FADE_IN_MODE% --lyrics-fade-in-ms %LYRICS_FADE_IN_MS% --lyrics-lead-in-ms %LYRICS_LEAD_IN_MS% --lyrics-extend-ms %LYRICS_EXTEND_MS% --lyrics-dissolve-ms %LYRICS_DISSOLVE_MS%"
 
 echo.
 echo ===========================================================================
@@ -83,7 +87,7 @@ echo ===========================================================================
 echo  Staffroll : %IMG%
 echo  BGM Audio : %BGM%
 echo  Lyrics    : %LYRICS%
-echo              fade-in=%LYRICS_FADE_IN_MS% ms, extend=%LYRICS_EXTEND_MS% ms, dissolve=%LYRICS_DISSOLVE_MS% ms
+echo              mode=%LYRICS_FADE_IN_MODE%, fade-in=%LYRICS_FADE_IN_MS% ms (lead=%LYRICS_LEAD_IN_MS% ms), dissolve=%LYRICS_DISSOLVE_MS% ms (ext=%LYRICS_EXTEND_MS% ms)
 echo  Output    : %OUT%  (libx264 %PIX_FMT%, CRF=%CRF%, preset=%PRESET%, %FPS% fps)
 echo.
 
