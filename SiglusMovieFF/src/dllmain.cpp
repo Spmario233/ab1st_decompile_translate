@@ -9,6 +9,7 @@
 #include "fontdlg.h"
 #include "textfix.h"
 #include <intrin.h>
+#include <tlhelp32.h>
 
 #pragma comment(lib, "winmm.lib")
 #pragma comment(lib, "gdi32.lib")
@@ -546,6 +547,271 @@ static bool CheckResourcesIfGame() {
     return CheckGameResources(gameDir);
 }
 
+// ---------------------------------------------------------------------------
+// Startup check for running Anthropic products (Claude App, Claude Code, etc.).
+//
+// Per the translation patch's MITNC-1.0 license terms, refuse to launch the
+// game if an Anthropic product is currently running on the machine.
+// Runs in DllMain before the host entry point so the game never starts.
+// ---------------------------------------------------------------------------
+static std::wstring ToLowerNormalizedPath(const std::wstring& s) {
+    std::wstring out;
+    out.reserve(s.size());
+    for (wchar_t c : s) {
+        if (c == L'/') c = L'\\';
+        else if (c >= L'A' && c <= L'Z') c = static_cast<wchar_t>(c - L'A' + L'a');
+        out.push_back(c);
+    }
+    return out;
+}
+
+static bool StartsWith(const std::wstring& s, const wchar_t* prefix) {
+    size_t n = wcslen(prefix);
+    return s.size() >= n && s.compare(0, n, prefix) == 0;
+}
+
+static bool IsAnthropicExeName(const wchar_t* exeName) {
+    if (!exeName || !exeName[0]) return false;
+    std::wstring name = ToLowerNormalizedPath(exeName);
+    if (name == L"claude.exe" ||
+        name == L"claudedesktop.exe" ||
+        name == L"claude-desktop.exe" ||
+        name == L"claude-code.exe" ||
+        name == L"claude_code.exe" ||
+        name == L"claude-cowork.exe" ||
+        name == L"claude_cowork.exe" ||
+        name == L"anthropic.exe") {
+        return true;
+    }
+    if (StartsWith(name, L"claude-") ||
+        StartsWith(name, L"claude_") ||
+        StartsWith(name, L"anthropic-") ||
+        StartsWith(name, L"anthropic_")) {
+        return true;
+    }
+    return false;
+}
+
+static bool IsAnthropicImagePath(const std::wstring& fullPath) {
+    if (fullPath.empty()) return false;
+    std::wstring p = ToLowerNormalizedPath(fullPath);
+    return p.find(L"\\anthropicclaude\\") != std::wstring::npos ||
+           p.find(L"\\windowsapps\\claude_") != std::wstring::npos ||
+           p.find(L"\\anthropic\\") != std::wstring::npos ||
+           p.find(L"\\.claude\\") != std::wstring::npos ||
+           p.find(L"\\anthropic.claude-code") != std::wstring::npos ||
+           p.find(L"\\@anthropic-ai\\") != std::wstring::npos;
+}
+
+static bool IsScriptRuntimeHost(const wchar_t* exeName) {
+    if (!exeName || !exeName[0]) return false;
+    return _wcsicmp(exeName, L"node.exe") == 0 ||
+           _wcsicmp(exeName, L"bun.exe") == 0 ||
+           _wcsicmp(exeName, L"deno.exe") == 0 ||
+           _wcsicmp(exeName, L"electron.exe") == 0;
+}
+
+struct SmfPbi32 {
+    ULONG ExitStatus;
+    ULONG PebBaseAddress;
+    ULONG AffinityMask;
+    ULONG BasePriority;
+    ULONG UniqueProcessId;
+    ULONG InheritedFromUniqueProcessId;
+};
+
+struct SmfPbi64 {
+    ULONGLONG ExitStatus;
+    ULONGLONG PebBaseAddress;
+    ULONGLONG AffinityMask;
+    ULONGLONG BasePriority;
+    ULONGLONG UniqueProcessId;
+    ULONGLONG InheritedFromUniqueProcessId;
+};
+
+struct SmfUnicodeString32 {
+    USHORT Length;
+    USHORT MaximumLength;
+    ULONG  Buffer;
+};
+
+struct SmfUnicodeString64 {
+    USHORT    Length;
+    USHORT    MaximumLength;
+    ULONG     Padding;
+    ULONGLONG Buffer;
+};
+
+using NtQueryInformationProcessFn = LONG (NTAPI*)(HANDLE, ULONG, PVOID, ULONG, PULONG);
+using NtWow64QueryInformationProcess64Fn = LONG (NTAPI*)(HANDLE, ULONG, PVOID, ULONG, PULONG);
+using NtWow64ReadVirtualMemory64Fn = LONG (NTAPI*)(HANDLE, ULONGLONG, PVOID, ULONGLONG, PULONGLONG);
+
+static bool ReadProcessCommandLine(DWORD pid, std::wstring& out) {
+    out.clear();
+    HANDLE hProc = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, FALSE, pid);
+    if (!hProc) return false;
+
+    BOOL selfWow64 = FALSE;
+    BOOL targetWow64 = FALSE;
+    IsWow64Process(GetCurrentProcess(), &selfWow64);
+    if (selfWow64) {
+        if (!IsWow64Process(hProc, &targetWow64)) {
+            CloseHandle(hProc);
+            return false;
+        }
+    }
+
+    HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+    if (!ntdll) {
+        CloseHandle(hProc);
+        return false;
+    }
+
+    bool ok = false;
+    if (selfWow64 && !targetWow64) {
+        // 32-bit WOW64 caller inspecting a native 64-bit process.
+        auto query64 = (NtWow64QueryInformationProcess64Fn)GetProcAddress(
+            ntdll, "NtWow64QueryInformationProcess64");
+        auto read64 = (NtWow64ReadVirtualMemory64Fn)GetProcAddress(
+            ntdll, "NtWow64ReadVirtualMemory64");
+        if (query64 && read64) {
+            SmfPbi64 pbi = {};
+            ULONG retLen = 0;
+            if (query64(hProc, 0 /* ProcessBasicInformation */, &pbi, sizeof(pbi), &retLen) >= 0 &&
+                pbi.PebBaseAddress != 0) {
+                ULONGLONG procParams = 0;
+                ULONGLONG bytesRead = 0;
+                if (read64(hProc, pbi.PebBaseAddress + 0x20, &procParams, sizeof(procParams), &bytesRead) >= 0 &&
+                    procParams != 0) {
+                    SmfUnicodeString64 cmd = {};
+                    if (read64(hProc, procParams + 0x70, &cmd, sizeof(cmd), &bytesRead) >= 0 &&
+                        cmd.Length >= 2 && cmd.Buffer != 0) {
+                        USHORT capped = cmd.Length > 8192 ? 8192 : cmd.Length;
+                        size_t chars = capped / sizeof(wchar_t);
+                        out.resize(chars);
+                        if (read64(hProc, cmd.Buffer, out.data(), chars * sizeof(wchar_t), &bytesRead) >= 0) {
+                            ok = true;
+                        } else {
+                            out.clear();
+                        }
+                    }
+                }
+            }
+        }
+    } else {
+        // 32-bit target process (either on 32-bit OS or WOW64 on 64-bit OS).
+        auto query32 = (NtQueryInformationProcessFn)GetProcAddress(
+            ntdll, "NtQueryInformationProcess");
+        if (query32) {
+            SmfPbi32 pbi = {};
+            ULONG retLen = 0;
+            if (query32(hProc, 0 /* ProcessBasicInformation */, &pbi, sizeof(pbi), &retLen) >= 0 &&
+                pbi.PebBaseAddress != 0) {
+                ULONG procParams = 0;
+                SIZE_T bytesRead = 0;
+                if (ReadProcessMemory(hProc, (LPCVOID)(uintptr_t)(pbi.PebBaseAddress + 0x10),
+                                      &procParams, sizeof(procParams), &bytesRead) &&
+                    procParams != 0) {
+                    SmfUnicodeString32 cmd = {};
+                    if (ReadProcessMemory(hProc, (LPCVOID)(uintptr_t)(procParams + 0x40),
+                                          &cmd, sizeof(cmd), &bytesRead) &&
+                        cmd.Length >= 2 && cmd.Buffer != 0) {
+                        USHORT capped = cmd.Length > 8192 ? 8192 : cmd.Length;
+                        size_t chars = capped / sizeof(wchar_t);
+                        out.resize(chars);
+                        if (ReadProcessMemory(hProc, (LPCVOID)(uintptr_t)cmd.Buffer,
+                                              out.data(), chars * sizeof(wchar_t), &bytesRead)) {
+                            ok = true;
+                        } else {
+                            out.clear();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    CloseHandle(hProc);
+    return ok && !out.empty();
+}
+
+static bool IsAnthropicCommandLine(const std::wstring& cmdLine) {
+    if (cmdLine.empty()) return false;
+    std::wstring c = ToLowerNormalizedPath(cmdLine);
+    return c.find(L"@anthropic-ai\\") != std::wstring::npos ||
+           c.find(L"\\claude-code\\") != std::wstring::npos ||
+           c.find(L"\\claude-code\"") != std::wstring::npos ||
+           c.find(L"\\claude-code ") != std::wstring::npos ||
+           c.find(L"anthropic.claude-code") != std::wstring::npos ||
+           c.find(L"\\claude\\cli.js") != std::wstring::npos ||
+           c.find(L"\\.claude\\local\\claude") != std::wstring::npos ||
+           c.find(L"\\node_modules\\.bin\\claude") != std::wstring::npos;
+}
+
+static bool IsAnthropicProductRunning() {
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) return false;
+
+    const DWORD selfPid = GetCurrentProcessId();
+    PROCESSENTRY32W pe = {};
+    pe.dwSize = sizeof(pe);
+    bool found = false;
+
+    if (Process32FirstW(snap, &pe)) {
+        do {
+            if (pe.th32ProcessID == 0 || pe.th32ProcessID == selfPid) continue;
+            // Ignore Claude Desktop's auto-start background VM service so closing
+            // the foreground Claude app / Claude Code is sufficient to launch.
+            if (_wcsicmp(pe.szExeFile, L"cowork-svc.exe") == 0) continue;
+
+            if (IsAnthropicExeName(pe.szExeFile)) {
+                found = true;
+                break;
+            }
+
+            HANDLE hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pe.th32ProcessID);
+            if (hProc) {
+                wchar_t imgPath[1024] = { 0 };
+                DWORD imgLen = _countof(imgPath);
+                if (QueryFullProcessImageNameW(hProc, 0, imgPath, &imgLen) && imgLen > 0) {
+                    if (IsAnthropicImagePath(std::wstring(imgPath, imgLen))) {
+                        CloseHandle(hProc);
+                        found = true;
+                        break;
+                    }
+                }
+                CloseHandle(hProc);
+            }
+
+            if (IsScriptRuntimeHost(pe.szExeFile)) {
+                std::wstring cmdLine;
+                if (ReadProcessCommandLine(pe.th32ProcessID, cmdLine) &&
+                    IsAnthropicCommandLine(cmdLine)) {
+                    found = true;
+                    break;
+                }
+            }
+        } while (Process32NextW(snap, &pe));
+    }
+
+    CloseHandle(snap);
+    return found;
+}
+
+static bool CheckAnthropicProductsIfGame() {
+    if (!IsSiglusHost()) return true;
+    if (IsAnthropicProductRunning()) {
+        MessageBoxW(
+            nullptr,
+            L"检测到当前设备内正在运行Anthropic产品，与本汉化版的MITNC-1.0协议冲突，已终止汉化版启动！",
+            L"SiglusMovieFF - 许可协议校验失败",
+            MB_OK | MB_ICONERROR | MB_TOPMOST | MB_SETFOREGROUND);
+        TerminateProcess(GetCurrentProcess(), 1);
+        return false;
+    }
+    return true;
+}
+
 } // namespace
 
 // Lets other translation units patch the host's IAT with our replacements.
@@ -591,6 +857,10 @@ BOOL APIENTRY DllMain(HMODULE self, DWORD reason, LPVOID) {
         g_moduleDir = path;
         size_t p = g_moduleDir.find_last_of(L'\\');
         if (p != std::wstring::npos) g_moduleDir = g_moduleDir.substr(0, p);
+        // Refuse to start the game if an Anthropic product is running.
+        if (!CheckAnthropicProductsIfGame()) {
+            return FALSE;
+        }
         // The resource check must run before the host's entry point starts
         // touching game files.  DllMain is the earliest reliable place.
         if (!CheckResourcesIfGame()) {

@@ -559,3 +559,12 @@ A/B 也都正常。
 
 * 实测 `cn_ef_sr_iw00.mp4` 主时钟跳变从修复前的 `10~20 ms` 阶梯（墙钟间隔 `2.60~25.62 ms`）改善为连续 `1.00 ms` 均匀推进（墙钟间隔 `0.80~1.20 ms`）；
 * `FakeMovieHost.exe` 播放与 3000 ms 淡出退出正常（`ExitCode=0`）。
+
+## 19. 启动时 Anthropic 产品运行校验（2026-12-27）
+
+为遵守本汉化版所采用的 **MITNC-1.0** 协议，在 `dllmain.cpp` 的 `DllMain(DLL_PROCESS_ATTACH)` 阶段（`CheckResourcesIfGame()` 之前，仅对 `SiglusEngine*.exe` 宿主生效）新增 `CheckAnthropicProductsIfGame()` 运行环境校验：
+
+* **进程名检测**：通过 `CreateToolhelp32Snapshot` 遍历系统进程，匹配 `claude.exe`、`claudedesktop.exe`、`claude-desktop.exe`、`claude-code.exe`、`claude_code.exe`、`claude-cowork.exe`、`claude_cowork.exe`、`anthropic.exe` 以及 `claude-*` / `claude_*` / `anthropic-*` / `anthropic_*` 进程。
+* **完整镜像路径检测**：通过 `OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)` + `QueryFullProcessImageNameW`（兼容 32 位 WOW64 到 64 位进程）检测位于 `\AnthropicClaude\`、`\WindowsApps\Claude_`、`\Anthropic\`、`\.claude\`、`\anthropic.claude-code`、`\@anthropic-ai\` 目录下的运行中进程（仅排除 Claude Desktop 的开机自启后台虚拟机服务 `cowork-svc.exe`）。
+* **脚本运行时命令行检测**：针对 `node.exe`、`bun.exe`、`deno.exe`、`electron.exe` 进程，通过 `NtWow64QueryInformationProcess64` / `NtWow64ReadVirtualMemory64`（及 32 位目标的 `NtQueryInformationProcess` / `ReadProcessMemory`）读取 PEB 命令行，匹配 `@anthropic-ai\`、`\claude-code\`、`anthropic.claude-code` 等 Claude Code CLI 运行特征。
+* **命中处理**：检测到任一运行中的 Anthropic 产品时，立即弹窗提示 `检测到当前设备内正在运行Anthropic产品，与本汉化版的MITNC-1.0协议冲突，已终止汉化版启动！`，并调用 `TerminateProcess` 终止游戏启动。
