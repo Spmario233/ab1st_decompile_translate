@@ -90,7 +90,7 @@
 #define @Sad_Machine 52 //Sad Machine
 #define @腌茄子 53
 #define @成吉思汗烤肉 54
-#define @煎饺套餐 55
+#define @煎饺 55
 #define @烤松饼 56
 #define @助六便当 57
 #define @味噌拉面 58
@@ -108,3 +108,4 @@
 #define @火腿煎蛋 70
 #define @桃井薰 71
 #define @美空云雀 72
+#define @酱汁猪排饭 73
