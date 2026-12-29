@@ -166,12 +166,15 @@ class XInputPoller:
             if pressed & mask:
                 events.append(name)
 
-        # 2. 方向键与左摇杆合并（带首次延迟 + 连发）
+        # 2. 方向键与左摇杆（带首次延迟 + 连发）
+        #    将十字键左右与左摇杆左右分开，避免在音乐列表上下选曲时左摇杆轻微偏移误触切歌
         active_dirs = {
             "UP": bool(buttons & XINPUT_GAMEPAD_DPAD_UP) or gp.sThumbLY > LEFT_STICK_DEADZONE,
             "DOWN": bool(buttons & XINPUT_GAMEPAD_DPAD_DOWN) or gp.sThumbLY < -LEFT_STICK_DEADZONE,
-            "LEFT": bool(buttons & XINPUT_GAMEPAD_DPAD_LEFT) or gp.sThumbLX < -LEFT_STICK_DEADZONE,
-            "RIGHT": bool(buttons & XINPUT_GAMEPAD_DPAD_RIGHT) or gp.sThumbLX > LEFT_STICK_DEADZONE,
+            "DPAD_LEFT": bool(buttons & XINPUT_GAMEPAD_DPAD_LEFT),
+            "DPAD_RIGHT": bool(buttons & XINPUT_GAMEPAD_DPAD_RIGHT),
+            "LS_LEFT": gp.sThumbLX < -LEFT_STICK_DEADZONE,
+            "LS_RIGHT": gp.sThumbLX > LEFT_STICK_DEADZONE,
         }
         for name, is_held in active_dirs.items():
             if is_held:
@@ -185,10 +188,12 @@ class XInputPoller:
             else:
                 self._repeat_next.pop(name, None)
 
-        # 3. 右摇杆上下（连续平滑滚动/调音量）
+        # 3. 右摇杆（上下用于滚屏，左右用于横向音量滑块）
         active_rstick = {
             "R_UP": gp.sThumbRY > RIGHT_STICK_DEADZONE,
             "R_DOWN": gp.sThumbRY < -RIGHT_STICK_DEADZONE,
+            "R_LEFT": gp.sThumbRX < -RIGHT_STICK_DEADZONE,
+            "R_RIGHT": gp.sThumbRX > RIGHT_STICK_DEADZONE,
         }
         for name, is_held in active_rstick.items():
             if is_held:
@@ -224,7 +229,7 @@ class GamepadController:
 
     HINT_BY_TAB = {
         0: "手柄已连接  |  LB/RB 切换标签  |  方向键 选择  |  A 确认  |  右摇杆 滚屏",
-        1: "手柄已连接  |  LB/RB 切换标签  |  ↑↓ 选曲  |  A 播放  |  X 暂停  |  B 停止  |  ←→ 切歌  |  Y 循环  |  LT/RT 进度  |  右摇杆 音量",
+        1: "手柄已连接  |  LB/RB 切换标签  |  ↑↓ 选曲  |  A 播放  |  X 暂停  |  B 停止  |  十字键←→ 切歌  |  Y 循环  |  LT/RT 进度  |  右摇杆←→ 音量",
         2: "手柄已连接  |  LB/RB 切换标签  |  摇杆/方向键 滚动文本",
     }
 
@@ -413,7 +418,7 @@ class GamepadController:
             self.output_text.yview_scroll(3, "units")
             return
 
-        if not self._highlight_active and ev in ("UP", "DOWN", "LEFT", "RIGHT", "A"):
+        if not self._highlight_active and ev in ("UP", "DOWN", "DPAD_LEFT", "DPAD_RIGHT", "LS_LEFT", "LS_RIGHT", "A"):
             self._apply_highlight(self._focus_idx)
             if ev != "A":
                 return
@@ -437,14 +442,14 @@ class GamepadController:
                 self._apply_highlight(2)
             else:
                 self._apply_highlight(0)
-        elif ev == "LEFT":
+        elif ev in ("DPAD_LEFT", "LS_LEFT"):
             if idx == 4:
                 self._apply_highlight(3)
             elif idx == 3:
                 self._apply_highlight(2)
             elif idx == 2:
                 self._apply_highlight(4 if len(self.launch_items) >= 5 else 3)
-        elif ev == "RIGHT":
+        elif ev in ("DPAD_RIGHT", "LS_RIGHT"):
             if idx == 2:
                 self._apply_highlight(3)
             elif idx == 3:
@@ -484,9 +489,9 @@ class GamepadController:
             mp.play_pause()
         elif ev == "B":
             mp.stop()
-        elif ev == "LEFT":
+        elif ev == "DPAD_LEFT":
             mp.previous()
-        elif ev == "RIGHT":
+        elif ev == "DPAD_RIGHT":
             mp.next()
         elif ev == "Y":
             mp.cycle_order()
@@ -494,10 +499,10 @@ class GamepadController:
             mp.seek_relative(-5)
         elif ev == "RT":
             mp.seek_relative(5)
-        elif ev == "R_UP":
-            mp.adjust_volume(5)
-        elif ev == "R_DOWN":
+        elif ev == "R_LEFT":
             mp.adjust_volume(-5)
+        elif ev == "R_RIGHT":
+            mp.adjust_volume(5)
 
     def _handle_about_tab(self, ev):
         if self.about_text is None:

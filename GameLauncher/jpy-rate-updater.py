@@ -123,6 +123,7 @@ RETRY_INTERVAL = 2  # 秒
 update_rate_var = None
 custom_rate_var = None
 custom_rate_entry = None
+request_close_launcher = None
 
 program_running = False
 
@@ -268,8 +269,85 @@ def build_dbs():
     compile_dbs(CSV_FILE, DBS_FILE)
     print("游戏内dbs数据已生成。")
 
+class _RECT(ctypes.Structure):
+    _fields_ = [
+        ("left", ctypes.c_long),
+        ("top", ctypes.c_long),
+        ("right", ctypes.c_long),
+        ("bottom", ctypes.c_long),
+    ]
+
+
+def _inspect_process_windows(pid):
+    """检查目标进程当前的可见顶层窗口，返回 (has_game_window, has_blocking_dialog)。"""
+    user32 = ctypes.windll.user32
+    has_game_window = False
+    has_blocking_dialog = False
+
+    @ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+    def enum_cb(hwnd, _lparam):
+        nonlocal has_game_window, has_blocking_dialog
+        win_pid = ctypes.c_ulong(0)
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(win_pid))
+        if win_pid.value != pid:
+            return True
+        if not user32.IsWindowVisible(hwnd):
+            return True
+
+        cls_buf = ctypes.create_unicode_buffer(256)
+        user32.GetClassNameW(hwnd, cls_buf, 256)
+        cls_name = cls_buf.value
+
+        if cls_name == "#32770":
+            has_blocking_dialog = True
+        else:
+            rect = _RECT()
+            if user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+                w = rect.right - rect.left
+                h = rect.bottom - rect.top
+                if w >= 320 and h >= 240:
+                    has_game_window = True
+        return True
+
+    try:
+        user32.EnumWindows(enum_cb, 0)
+    except Exception:
+        pass
+    return has_game_window, has_blocking_dialog
+
+
+def _wait_for_game_launch(proc, timeout=30.0):
+    """等待游戏主窗口出现并确认未触发资源检查、Claude 检查或多重启动阻断。"""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            print("错误：游戏进程未成功启动。")
+            return False
+
+        has_game_window, has_blocking_dialog = _inspect_process_windows(proc.pid)
+        if has_blocking_dialog:
+            print("错误：游戏进程启动过程中出现错误。")
+            return False
+
+        if has_game_window:
+            # 短暂复核，确认主窗口稳定且未弹出阻断对话框
+            time.sleep(0.2)
+            if proc.poll() is not None:
+                print("错误：游戏进程未成功启动。")
+                return False
+            _, has_blocking_dialog = _inspect_process_windows(proc.pid)
+            if has_blocking_dialog:
+                print("错误：游戏进程启动过程中出现错误。")
+                return False
+            return True
+
+        time.sleep(0.1)
+
+    return False
+
+
 def launch_siglus(mode_arg=None):
-    """启动 SiglusEngine.exe 后立即返回"""
+    """启动 SiglusEngine.exe；若成功进入游戏主窗口且无阻断，自动关闭启动器。"""
     if mode_arg == "/window":
         print("正在以窗口模式启动游戏...")
     elif mode_arg == "/fullscreen":
@@ -285,10 +363,19 @@ def launch_siglus(mode_arg=None):
     if mode_arg:
         cmd.append(mode_arg)
 
-    subprocess.Popen(
-        cmd,
-        cwd=str(BASE_DIR)
-    )
+    try:
+        proc = subprocess.Popen(
+            cmd,
+            cwd=str(BASE_DIR)
+        )
+    except Exception as e:
+        print(f"启动游戏失败：{e}")
+        return
+
+    if _wait_for_game_launch(proc):
+        print("游戏已成功启动，正在自动关闭启动器...")
+        if request_close_launcher is not None:
+            request_close_launcher()
 
 
 def update_and_launch(use_custom, custom_value, mode_arg=None):
@@ -485,6 +572,7 @@ def create_gui():
     global update_rate_var
     global custom_rate_var
     global custom_rate_entry
+    global request_close_launcher
 
     enable_high_dpi()
 
@@ -731,11 +819,24 @@ def create_gui():
     sys.stdout = RedirectOutput(output)
     sys.stderr = RedirectOutput(output)
 
+    closing = False
+
     def on_close():
+        nonlocal closing
+        if closing:
+            return
+        closing = True
         gamepad.destroy()
         music_player.destroy()
         root.destroy()
 
+    def _schedule_close():
+        try:
+            root.after(0, on_close)
+        except Exception:
+            pass
+
+    request_close_launcher = _schedule_close
     root.protocol("WM_DELETE_WINDOW", on_close)
 
     boot()
