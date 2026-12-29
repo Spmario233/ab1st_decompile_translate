@@ -2,6 +2,7 @@
 #汇率数据来源：ExchangeRate.fun API（https://api.exchangerate.fun/）
 #本工具仅提供参考汇率。
 
+import configparser
 import ctypes
 import csv
 import os
@@ -19,6 +20,7 @@ from tkinter import scrolledtext
 from tkinter import ttk
 from PIL import Image, ImageTk
 from music_player import MusicPlayer
+from xinput_gamepad import GamepadController
 import threading
 import io
 
@@ -34,6 +36,9 @@ API_URL = "https://open.er-api.com/v6/latest/JPY"
 CSV_FILE = BASE_DIR / "1st_beat" / "dat" / "jpyrate.csv"
 DBS_FILE = BASE_DIR / "1st_beat" / "dat" / "jpyrate.dbs"
 SIGLUS_ENGINE = BASE_DIR / "1st_beat" / "SiglusEngine_CHS_RECOMPILE.exe"
+CONFIG_FILE = BASE_DIR / "glconfig.ini"
+CONFIG_SECTION_LAUNCHER = "launcher"
+CONFIG_KEY_UPDATE_RATE = "update_rate_on_launch"
 
 def resource_path(relative_path):
     if hasattr(sys, "_MEIPASS"):
@@ -115,10 +120,58 @@ FFmpeg Copyright (c) 2000-2025 the FFmpeg developers.
 MAX_RETRY = 3
 RETRY_INTERVAL = 2  # 秒
 
+update_rate_var = None
 custom_rate_var = None
 custom_rate_entry = None
 
 program_running = False
+
+
+def load_update_rate_config():
+    """从 glconfig.ini 读取“启动时更新汇率”勾选状态，返回 (是否勾选, 配置是否有效)。"""
+    if not CONFIG_FILE.is_file():
+        return True, False
+
+    parser = configparser.ConfigParser(interpolation=None)
+    try:
+        with CONFIG_FILE.open("r", encoding="utf-8-sig") as f:
+            parser.read_file(f)
+    except Exception:
+        return True, False
+
+    if not parser.has_option(CONFIG_SECTION_LAUNCHER, CONFIG_KEY_UPDATE_RATE):
+        return True, False
+
+    try:
+        return parser.getboolean(CONFIG_SECTION_LAUNCHER, CONFIG_KEY_UPDATE_RATE), True
+    except ValueError:
+        return True, False
+
+
+def save_update_rate_config(enabled):
+    """将“启动时更新汇率”勾选状态写入 glconfig.ini，保留其他配置节。"""
+    parser = configparser.ConfigParser(interpolation=None)
+    if CONFIG_FILE.is_file():
+        try:
+            with CONFIG_FILE.open("r", encoding="utf-8-sig") as f:
+                parser.read_file(f)
+        except Exception:
+            parser = configparser.ConfigParser(interpolation=None)
+
+    if not parser.has_section(CONFIG_SECTION_LAUNCHER):
+        parser.add_section(CONFIG_SECTION_LAUNCHER)
+
+    parser.set(
+        CONFIG_SECTION_LAUNCHER,
+        CONFIG_KEY_UPDATE_RATE,
+        "true" if enabled else "false",
+    )
+
+    try:
+        with CONFIG_FILE.open("w", encoding="utf-8") as f:
+            parser.write(f)
+    except Exception:
+        pass
 
 def compile_dbs(csv_file, dbs_file,
                 m_type=1,
@@ -215,22 +268,30 @@ def build_dbs():
     compile_dbs(CSV_FILE, DBS_FILE)
     print("游戏内dbs数据已生成。")
 
-def launch_siglus():
+def launch_siglus(mode_arg=None):
     """启动 SiglusEngine.exe 后立即返回"""
-    print("正在启动游戏...")
-    
+    if mode_arg == "/window":
+        print("正在以窗口模式启动游戏...")
+    elif mode_arg == "/fullscreen":
+        print("正在以全屏模式启动游戏...")
+    else:
+        print("正在启动游戏...")
+
     if not SIGLUS_ENGINE.exists():
         print(f"启动游戏时错误：未找到 {SIGLUS_ENGINE}")
         return
 
+    cmd = [str(SIGLUS_ENGINE)]
+    if mode_arg:
+        cmd.append(mode_arg)
+
     subprocess.Popen(
-        [str(SIGLUS_ENGINE)],
+        cmd,
         cwd=str(BASE_DIR)
     )
 
 
-
-def update_and_launch(use_custom, custom_value):
+def update_and_launch(use_custom, custom_value, mode_arg=None):
     global program_running
     if program_running:
         return
@@ -251,21 +312,20 @@ def update_and_launch(use_custom, custom_value):
         modify_csv(amount)
         build_dbs()
 
-
     except Exception as e:
         print("\n更新汇率时发生错误:")
         print(e)
 
-    launch_siglus()
+    launch_siglus(mode_arg)
     program_running = False
 
 
-def direct_launch():
+def direct_launch(mode_arg=None):
     global program_running
     if program_running:
         return
     program_running = True
-    launch_siglus()
+    launch_siglus(mode_arg)
     program_running = False
 
 class RedirectOutput(io.StringIO):
@@ -290,21 +350,30 @@ class RedirectOutput(io.StringIO):
         pass
 
 
-def run_update():
-    use_custom = custom_rate_var.get()
-    value = custom_rate_entry.get()
-    threading.Thread(
-        target=update_and_launch,
-        args=(use_custom,value),
-        daemon=True
-    ).start()
+def run_launch(mode_arg):
+    should_update = update_rate_var.get()
+    if should_update:
+        use_custom = custom_rate_var.get()
+        value = custom_rate_entry.get()
+        threading.Thread(
+            target=update_and_launch,
+            args=(use_custom, value, mode_arg),
+            daemon=True
+        ).start()
+    else:
+        threading.Thread(
+            target=direct_launch,
+            args=(mode_arg,),
+            daemon=True
+        ).start()
 
 
-def run_direct():
-    threading.Thread(
-        target=direct_launch,
-        daemon=True
-    ).start()
+def run_launch_window():
+    run_launch("/window")
+
+
+def run_launch_fullscreen():
+    run_launch("/fullscreen")
 
 
 def enable_high_dpi():
@@ -326,6 +395,8 @@ class ScaledCheckbutton(tk.Canvas):
         self.scale = scale
         self.text = text
         self.font = tkfont.nametofont("TkDefaultFont")
+        self._gamepad_focused = False
+        self._base_bg = master.cget("bg")
         self.box = max(3, round(13 * scale))
         self.gap = round(5 * scale)
         self.pad = round(2 * scale)
@@ -336,7 +407,7 @@ class ScaledCheckbutton(tk.Canvas):
             master,
             width=w,
             height=h,
-            bg=master.cget("bg"),
+            bg=self._base_bg,
             highlightthickness=0,
             bd=0,
             takefocus=1,
@@ -346,13 +417,32 @@ class ScaledCheckbutton(tk.Canvas):
         self.bind("<space>", self._toggle)
         self._redraw()
 
+    def set_gamepad_focus(self, focused):
+        focused = bool(focused)
+        if self._gamepad_focused != focused:
+            self._gamepad_focused = focused
+            self.config(bg="#E5F1FB" if focused else self._base_bg)
+            self._redraw()
+
+    def toggle(self):
+        self._toggle()
+
     def _redraw(self, *args):
         self.delete("all")
         s = self.scale
         b = self.box
         p = self.pad
-        cx = self.winfo_reqwidth() // 2
-        cy = self.winfo_reqheight() // 2
+        req_w = self.winfo_reqwidth()
+        req_h = self.winfo_reqheight()
+        cy = req_h // 2
+        if self._gamepad_focused:
+            bw = max(1, round(1.5 * s))
+            self.create_rectangle(
+                bw // 2, bw // 2,
+                req_w - max(1, bw), req_h - max(1, bw),
+                outline="#0078D7",
+                width=bw,
+            )
         x0 = p
         y0 = cy - b // 2
         x1 = x0 + b
@@ -360,7 +450,7 @@ class ScaledCheckbutton(tk.Canvas):
         self.create_rectangle(
             x0, y0, x1, y1,
             fill="white",
-            outline="#6b6b6b",
+            outline="#0078D7" if self._gamepad_focused else "#6b6b6b",
             width=max(1, round(1 * s)),
         )
         if self.var.get():
@@ -392,6 +482,7 @@ class ScaledCheckbutton(tk.Canvas):
 
 def create_gui():
 
+    global update_rate_var
     global custom_rate_var
     global custom_rate_entry
 
@@ -441,63 +532,85 @@ def create_gui():
     btn_frame = tk.Frame(top)
     btn_frame.pack(
         side=tk.RIGHT,
+        fill=tk.BOTH,
+        expand=True,
         padx=10 * scale
     )
 
     btn1 = tk.Button(
         btn_frame,
-        text="更新汇率并启动游戏",
-        width=100,
+        text="启动游戏（窗口模式）",
         height=2,
-        command=run_update
+        command=run_launch_window
     )
     btn1.pack(
+        fill=tk.X,
         pady=10 * scale
     )
 
     btn2 = tk.Button(
         btn_frame,
-        text="直接启动游戏",
-        width=100,
+        text="启动游戏（全屏模式）",
         height=2,
-        command=run_direct
+        command=run_launch_fullscreen
     )
     btn2.pack(
+        fill=tk.X,
         pady=10 * scale
     )
 
-    # 自定义汇率区域
-
-    custom_frame = tk.Frame(btn_frame)
-
-    custom_frame.pack(
+    # 汇率选项区域（同一行并排：左侧“启动时更新汇率”，右侧“自定义汇率”）
+    options_frame = tk.Frame(btn_frame)
+    options_frame.pack(
+        fill=tk.X,
         pady=20 * scale
     )
 
+    saved_update_rate, update_rate_config_valid = load_update_rate_config()
+    update_rate_var = tk.BooleanVar(value=saved_update_rate)
+    if not update_rate_config_valid:
+        save_update_rate_config(saved_update_rate)
+
+    update_rate_var.trace_add(
+        "write",
+        lambda *args: save_update_rate_config(update_rate_var.get())
+    )
+
+    update_rate_check = ScaledCheckbutton(
+        options_frame,
+        text="启动游戏时联网更新汇率",
+        variable=update_rate_var,
+        scale=scale
+    )
+    update_rate_check.pack(side=tk.LEFT)
+
+    custom_group = tk.Frame(options_frame)
+    custom_group.pack(side=tk.RIGHT)
+
     custom_rate_var = tk.BooleanVar()
 
-
     custom_check = ScaledCheckbutton(
-        custom_frame,
-        text="使用自定义汇率（输入10000日元的兑换金额）",
+        custom_group,
+        text="自定义汇率：10000日元=",
         variable=custom_rate_var,
         scale=scale
     )
-
-    custom_check.pack(
-        side=tk.LEFT
-    )
-
-
+    custom_check.pack(side=tk.LEFT)
 
     custom_rate_entry = tk.Entry(
-        custom_frame,
-        width=76
+        custom_group,
+        width=5
+    )
+    custom_rate_entry.pack(
+        side=tk.LEFT,
+        padx=round(2 * scale)
     )
 
-    custom_rate_entry.pack(
-        side=tk.LEFT
+    custom_unit_label = tk.Label(
+        custom_group,
+        text="人民币"
     )
+    custom_unit_label.pack(side=tk.LEFT)
 
 
     # ===== 输出窗口 =====
@@ -585,12 +698,41 @@ def create_gui():
     about_license.insert(tk.END, license_content)
     about_license.configure(state=tk.DISABLED)
 
+    # ===== 手柄连接提示栏（仅在检测到 XInput 手柄时显示） =====
+    gamepad_hint_label = tk.Label(
+        root,
+        text="",
+        anchor="w",
+        bg="#E8F0FA",
+        fg="#1B4F72",
+        padx=round(8 * scale),
+        pady=round(2 * scale),
+    )
+
+    gamepad = GamepadController(
+        root=root,
+        notebook=notebook,
+        launch_items=[
+            btn1,
+            btn2,
+            update_rate_check,
+            custom_check,
+            custom_rate_entry,
+        ],
+        output_text=output,
+        music_player=music_player,
+        about_text=about_license,
+        hint_label=gamepad_hint_label,
+    )
+    gamepad.start()
+
     # 重定向 print
 
     sys.stdout = RedirectOutput(output)
     sys.stderr = RedirectOutput(output)
 
     def on_close():
+        gamepad.destroy()
         music_player.destroy()
         root.destroy()
 

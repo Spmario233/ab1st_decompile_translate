@@ -22,6 +22,7 @@ a = Analysis(
     hiddenimports=[
         "music_player",
         "siglus_dbs",
+        "xinput_gamepad",
         "PIL",
         "PIL.ImageTk",
         "pygame",

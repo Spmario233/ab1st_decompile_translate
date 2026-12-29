@@ -770,6 +770,63 @@ class MusicPlayer:
             else:
                 self.play_index((self.current_index - 1) % len(self.playlist))
 
+    def select_relative(self, delta):
+        """在歌曲列表中相对移动选中项（供手柄方向键调用）。"""
+        count = len(self.playlist)
+        if count == 0:
+            return
+        selection = self.listbox.curselection()
+        if selection:
+            idx = (selection[0] + delta) % count
+        elif self.current_index >= 0:
+            idx = (self.current_index + delta) % count
+        else:
+            idx = 0
+        self.listbox.selection_clear(0, tk.END)
+        self.listbox.selection_set(idx)
+        self.listbox.activate(idx)
+        self.listbox.see(idx)
+
+    def play_selected(self):
+        """播放列表当前选中曲目；若已选中当前曲目则切换播放/暂停。"""
+        if not self.playlist:
+            return
+        selection = self.listbox.curselection()
+        if not selection:
+            self.play_pause()
+            return
+        idx = selection[0]
+        if idx == self.current_index:
+            self.play_pause()
+        else:
+            self.play_index(idx)
+
+    def cycle_order(self):
+        """循环切换播放顺序模式。"""
+        try:
+            idx = ORDER_MODES.index(self.order)
+        except ValueError:
+            idx = 0
+        next_mode = ORDER_MODES[(idx + 1) % len(ORDER_MODES)]
+        self.order_var.set(next_mode)
+        self._on_order_change()
+
+    def seek_relative(self, delta_seconds):
+        """相对当前播放进度快进/快退指定秒数。"""
+        if not self.audio_ready or self.current_index < 0 or self._length_ms <= 0:
+            return
+        cur_ms = self.get_position_ms()
+        target_ms = max(0, min(self._length_ms, cur_ms + delta_seconds * 1000))
+        percent = target_ms / self._length_ms * 100.0
+        self._on_seek(percent)
+
+    def adjust_volume(self, delta_percent):
+        """相对当前音量增减指定百分比。"""
+        cur_percent = round(self.volume * 100)
+        new_percent = max(0, min(100, cur_percent + delta_percent))
+        self.volume_var.set(new_percent)
+        self._on_volume_change(new_percent)
+
     def get_position_ms(self):
         if not self.playing:
             return self._paused_pos_ms if self.paused else 0
