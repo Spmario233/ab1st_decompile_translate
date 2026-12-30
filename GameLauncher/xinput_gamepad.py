@@ -230,7 +230,8 @@ class GamepadController:
     HINT_BY_TAB = {
         0: "手柄已连接  |  LB/RB 切换标签  |  方向键 选择  |  A 确认  |  右摇杆 滚屏",
         1: "手柄已连接  |  LB/RB 切换标签  |  ↑↓ 选曲  |  A 播放  |  X 暂停  |  B 停止  |  十字键←→ 切歌  |  Y 循环  |  LT/RT 进度  |  右摇杆←→ 音量",
-        2: "手柄已连接  |  LB/RB 切换标签  |  摇杆/方向键 滚动文本",
+        2: "手柄已连接  |  LB/RB 切换标签  |  ↑↓ 选择选项  |  ←→ 调整数值  |  A 勾选/确认",
+        3: "手柄已连接  |  LB/RB 切换标签  |  摇杆/方向键 滚动文本",
     }
 
     def __init__(
@@ -242,6 +243,7 @@ class GamepadController:
         music_player,
         about_text,
         hint_label,
+        engine_config=None,
         poller=None,
     ):
         """
@@ -253,6 +255,7 @@ class GamepadController:
         self.launch_items = list(launch_items)
         self.output_text = output_text
         self.music_player = music_player
+        self.engine_config = engine_config
         self.about_text = about_text
         self.hint_label = hint_label
 
@@ -332,6 +335,8 @@ class GamepadController:
                 self._hint_visible = False
             if self._highlight_active:
                 self._clear_highlight()
+            if self.engine_config is not None:
+                self.engine_config.clear_gamepad_focus()
 
     def _on_tab_changed(self, event=None):
         tab_idx = self._current_tab_index()
@@ -342,10 +347,14 @@ class GamepadController:
             self._apply_highlight(self._focus_idx)
         elif tab_idx != 0:
             self._clear_highlight(keep_active_flag=True)
+        if tab_idx != 2 and self.engine_config is not None:
+            self.engine_config.clear_gamepad_focus()
 
     def _on_mouse_click(self, event=None):
         if self._highlight_active:
             self._clear_highlight()
+        if self.engine_config is not None:
+            self.engine_config.clear_gamepad_focus()
 
     def _apply_highlight(self, index):
         self._clear_highlight(keep_active_flag=True)
@@ -532,4 +541,7 @@ class GamepadController:
         elif tab_idx == 1:
             self._handle_music_tab(ev)
         elif tab_idx == 2:
+            if self.engine_config is not None:
+                self.engine_config.handle_gamepad_event(ev)
+        elif tab_idx == 3:
             self._handle_about_tab(ev)

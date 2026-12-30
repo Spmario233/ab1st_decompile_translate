@@ -20,6 +20,7 @@ a = Analysis(
 		),
 	],
     hiddenimports=[
+        "engine_config",
         "music_player",
         "siglus_dbs",
         "xinput_gamepad",

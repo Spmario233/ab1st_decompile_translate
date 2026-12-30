@@ -19,6 +19,7 @@ from tkinter import font as tkfont
 from tkinter import scrolledtext
 from tkinter import ttk
 from PIL import Image, ImageTk
+from engine_config import EngineConfigTab
 from music_player import MusicPlayer
 from xinput_gamepad import GamepadController
 import threading
@@ -725,6 +726,17 @@ def create_gui():
         BASE_DIR
     )
 
+    # ===== “环境设置”选项卡 =====
+    config_tab = ttk.Frame(notebook)
+    notebook.add(config_tab, text=" 环境设置 ")
+    engine_config = EngineConfigTab(
+        config_tab,
+        root,
+        scale,
+        BASE_DIR,
+        ScaledCheckbutton,
+    )
+
     # ===== “关于”选项卡 =====
     about_tab = ttk.Frame(notebook)
     notebook.add(about_tab, text=" 关于 ")
@@ -809,6 +821,7 @@ def create_gui():
         ],
         output_text=output,
         music_player=music_player,
+        engine_config=engine_config,
         about_text=about_license,
         hint_label=gamepad_hint_label,
     )
